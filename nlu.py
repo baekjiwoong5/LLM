@@ -1402,8 +1402,33 @@ def _bmi_pair(plan, specs, toks):
     return True
 
 
+def _goal(plan, specs, t, ctx, prev=None):
+    """'정상 체중이 되려면 얼마를 감량해야 돼?', '적정 체중은?', '비만 탈출하려면 몇 kg?' → 목표 체중까지 계산"""
+    words = any(w in t for w in CALC["goal_words"])
+    if not words or not (ctx["obesity"] or any(w in t for w in CALC["goal_strong"])):
+        return False
+    if plan["sweep"] or plan["effect"] and plan["values"]:
+        return False
+    if not plan["values"] and prev and prev.get("values") and ctx["mentions"] == 0:   # '그럼 비만 탈출하려면?'
+        psp = next(sp for sp in specs if sp["title"] == prev["dataset"])
+        plan.update(dataset=psp["title"], target=psp["target"], values=dict(prev["values"]))
+        plan["notes"].append("앞 질문에 이어서: " + _given(psp, plan["values"]))
+    spec = next(sp for sp in specs if sp["title"] == plan["dataset"])
+    r = spec.get("roles", {})
+    if not ("bmi" in r and r["bmi"] in plan["values"]) and not ("height" in r and "weight" in r):
+        hw = next((x for x in specs if "height" in x.get("roles", {}) and "weight" in x.get("roles", {})), None)
+        if hw is None or plan["values"]:
+            return False
+        plan.update(dataset=hw["title"], target=hw["target"], values={})
+    level = "obese" if "비만" in t and "정상" not in t and "전단계" not in t else "normal"
+    plan.update(intent="calc", calc={"kind": "goal", "level": level}, sweep=None, effect=None)
+    return True
+
+
 def _calc_late(plan, specs, t, ctx, prev):
-    """값이 정해진 뒤의 계산: BMI 계산, 평균·백분위와 비교, 모델 식에 넣는 계산 과정"""
+    """값이 정해진 뒤의 계산: 목표 체중, BMI 계산, 평균·백분위와 비교, 모델 식에 넣는 계산 과정"""
+    if _goal(plan, specs, t, ctx, prev):
+        return True
     spec = next(sp for sp in specs if sp["title"] == plan["dataset"])
     v = plan["values"]
     if any(has_word(t, w) for w in CALC["bmi_words"]) and any(w in t for w in CALC["bmi_ask"]):

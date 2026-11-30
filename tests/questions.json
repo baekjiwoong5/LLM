@@ -1492,7 +1492,7 @@
  },
  {
   "q": "175cm의 적정 체중은?",
-  "intent": "obesity",
+  "intent": "calc",
   "values": {
    "키 (cm)": 175
   },
@@ -1500,7 +1500,7 @@
  },
  {
   "q": "키 175 표준체중",
-  "intent": "obesity",
+  "intent": "calc",
   "values": {
    "키 (cm)": 175
   },
@@ -2059,7 +2059,7 @@
  },
  {
   "q": "키 160 적정 몸무게",
-  "intent": "obesity",
+  "intent": "calc",
   "values": {
    "키 (cm)": 160
   },
@@ -3128,5 +3128,83 @@
   "q": "두 번째로 큰 혈당은?",
   "fresh": true,
   "intent": "stats"
+ },
+ {
+  "q": "175에 90kg로야",
+  "fresh": true,
+  "intent": "check"
+ },
+ {
+  "q": "정상 체중이 되려면 얼마를 감량해야돼?",
+  "intent": "calc",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "그럼 비만 탈출하려면?",
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175에 90kg인데 정상 체중 되려면 몇 kg 빼야 돼?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "키 160 몸무게 45면 정상 되려면 얼마나 쪄야 해?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "키 175 적정 체중은?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "키 170 표준 체중 알려줘",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "비만 탈출하려면 몇 키로 빼야해? 키 170 몸무게 85",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "정상 체중이 되려면 얼마를 감량해야돼?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "BMI 30인 환자가 정상 체중 되려면?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "키 170 몸무게 60인데 감량해야 돼?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "살 얼마나 빼야 정상이야? 180에 100kg",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175cm 80kg 비만이야?",
+  "fresh": true,
+  "intent": "obesity"
  }
 ]

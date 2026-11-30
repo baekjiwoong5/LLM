@@ -741,6 +741,64 @@ class Brain:
             f"      = {fixed(bmi, 2)} → {bmi_class(bmi)}",
             f"기준: {NLU['bmi_source']}"])
 
+    def _calc_goal(self, ds, plan, c):
+        """목표 체중: 정상 BMI(18.5 이상 23 미만) 또는 비만 기준(25 미만)까지 몇 kg"""
+        r, v = ds.roles, plan["values"]
+        lo_b, hi_b = NLU["bmi_levels"][0][0], NLU["bmi_levels"][1][0]
+        ob_b = NLU["bmi_levels"][2][0]
+        ideal = CALC["ideal_bmi"]
+        goal_hi = ob_b if c["level"] == "obese" else hi_b
+        goal_name = f"비만이 아닌 체중(BMI {g(ob_b)} 미만)" if c["level"] == "obese" else \
+            f"정상 체중(BMI {g(lo_b)} 이상 {g(hi_b)} 미만)"
+        src = f"기준: {NLU['bmi_source']}. BMI는 근육과 지방을 구분하지 못하는 참고 지표입니다."
+        if "height" in r and "weight" in r:
+            hc, wc = r["height"], r["weight"]
+            h, w = v.get(hc), v.get(wc)
+            if h is None:
+                return "\n".join([f"[{ds.title}] 목표 체중을 계산하려면 키가 필요해요.",
+                                   "  예: 키 175 몸무게 90이면 정상 체중까지 몇 kg 빼야 돼?", src])
+            m2 = (h / 100) ** 2
+            lo, hi, top, mid = lo_b * m2, hi_b * m2, goal_hi * m2, ideal * m2
+            lines = [f"[{ds.title}] {ds.given(hc, h)}" + (f", {ds.given(wc, w)}" if w is not None else "") + f" → {goal_name}",
+                     f"  키 {fmt(h / 100, 6)}m → 키² = {fmt(m2, 6)}",
+                     f"  정상 체중 범위 = {g(lo_b)} × {fmt(m2, 6)} ~ {g(hi_b)} × {fmt(m2, 6)} = {fixed(lo, 1)} ~ {fixed(hi, 1)} kg 미만"]
+            if c["level"] == "obese":
+                lines.append(f"  비만 기준 체중 = {g(ob_b)} × {fmt(m2, 6)} = {fixed(top, 1)} kg (이 미만이면 비만 아님)")
+            lines.append(f"  표준 체중(BMI {g(ideal)}) = {g(ideal)} × {fmt(m2, 6)} = {fixed(mid, 1)} kg")
+            if w is not None:
+                bmi = w / m2
+                lines.append(f"  지금 BMI = {g(w)} ÷ {fmt(m2, 6)} = {fixed(bmi, 2)} → {bmi_class(bmi)}")
+                if w >= top:
+                    lines.append(f"→ {g(w)} − {fixed(top, 1)} = {fixed(w - top, 1)} kg 넘게 감량해야 합니다"
+                                 f" (표준 체중까지는 {fixed(w - mid, 1)} kg).")
+                elif c["level"] == "normal" and w < lo:
+                    lines.append(f"→ {fixed(lo, 1)} − {g(w)} = {fixed(lo - w, 1)} kg 이상 늘려야 정상 체중입니다"
+                                 f" (표준 체중까지는 {fixed(mid - w, 1)} kg).")
+                else:
+                    lines.append(f"→ 이미 {'비만이 아닌' if c['level'] == 'obese' else '정상'} 범위입니다. "
+                                 f"위쪽 경계({fixed(top, 1)} kg)까지 {fixed(top - w, 1)} kg 여유가 있습니다.")
+            b = ds.bundle(wc)
+            rep = self.rep(b, plan)
+            pw = ds.predict(wc, {hc: h})[rep]
+            lines.append(f"  참고: 이 데이터에서 {ds.given(hc, h)}인 사람의 예측 몸무게는 약 {ds.val(wc, pw)} ({rep})")
+            return "\n".join(lines + [src])
+        bc = r["bmi"]
+        bmi = v[bc]
+        t = ds.target
+        lines = [f"[{ds.title}] BMI {g(bmi)} → {goal_name}", f"  지금 BMI {g(bmi)} → {bmi_class(bmi)}"]
+        if bmi >= goal_hi:
+            lines.append(f"→ BMI를 {g(bmi)} − {g(goal_hi)} = {fixed(bmi - goal_hi, 1)} 넘게 낮춰야 합니다. 키를 알려 주면 kg으로 계산해요.")
+            goal_v = {**{k: x for k, x in v.items() if k != t}, bc: round_sig(goal_hi - 0.1, 3)}
+            b = ds.bundle(t)
+            rep = self.rep(b, plan)
+            now, after = ds.predict(t, {k: x for k, x in v.items() if k != t})[rep], ds.predict(t, goal_v)[rep]
+            lines.append(f"  참고: BMI를 {g(goal_v[bc])}로 낮추면 예측 {ds.label[t]} {ds.val(t, now)} → {ds.val(t, after)} ({rep})")
+        elif c["level"] == "normal" and bmi < lo_b:
+            lines.append(f"→ BMI를 {g(lo_b)} − {g(bmi)} = {fixed(lo_b - bmi, 1)} 이상 높여야 정상입니다.")
+        else:
+            lines.append("→ 이미 목표 범위입니다.")
+        return "\n".join(lines + [src])
+
     def _calc_relative(self, ds, plan, c):
         lines = []
         n = len(ds.df)
