@@ -22,7 +22,7 @@ import pandas as pd
 
 from models import cross_validate, fit_all
 from charts import CHART_DIR, KIND_TITLE, chart_data, draw_png, summary
-from nlu import CALC, KNOW, NLU, UNIT_OF, evaluate, pretty_expr, step_text, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
+from nlu import understand_turn, CALC, KNOW, NLU, UNIT_OF, evaluate, pretty_expr, step_text, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -312,6 +312,7 @@ class Brain:
         self.datasets = list(datasets)
         self.last = self.datasets[0]
         self.prev = None
+        self.history = []                                # 이번 대화의 질문과 계획 (앞 질문 가리키기·정리)
 
     def find(self, title):
         return next(d for d in self.datasets if d.title == title)
@@ -325,12 +326,13 @@ class Brain:
         chosen = resolve(raw, self.prev)                  # 선택지에 번호로 답한 경우
         if chosen:
             return f"→ {chosen}\n" + self.answer(chosen)
-        plan = understand(raw, [d.spec for d in self.datasets], self.last.title, self.prev)
+        plan = understand_turn(raw, [d.spec for d in self.datasets], self.last.title, self.prev, self.history)
         ds = self.find(plan["dataset"])
         if plan["explicit"] or plan["intent"] not in ("help", "greet", "thanks", "about", "unknown"):
             self.last = ds
         self.prev = plan
         body = getattr(self, "do_" + plan["intent"])(ds, plan)
+        self.history.append({"q": raw, "plan": plan})
         extra = []
         if plan["notes"]:
             extra.append("※ 이렇게 읽었습니다: " + " / ".join(plan["notes"]))
@@ -637,6 +639,59 @@ class Brain:
                 lines.append(f"  {name}: {m.equation(names)}")
         return "\n".join(lines)
 
+    # ── 지금까지의 대화 ──
+    def summary(self, plan):
+        """대화 정리에 쓰는 한 줄 요약 (웹과 같은 숫자)"""
+        ds = self.find(plan["dataset"])
+        it, t = plan["intent"], plan["target"]
+        if it in ("predict", "check") and t:
+            b = ds.bundle(t)
+            rep = self.rep(b, plan)
+            values = {c: v for c, v in plan["values"].items() if c != t}
+            p = ds.predict(t, values)[rep]
+            s = f"{ds.label[t]} 약 {ds.val(t, p)} ({rep})"
+            return s + (f", 입력한 {ds.given(t, plan['values'][t])}" if it == "check" else "")
+        if it == "sweep":
+            return f"{ds.label[plan['sweep']['col']]} {len(plan['sweep']['values'])}개 값별 {ds.label[t]} 표"
+        if it == "effect":
+            return f"{ds.label[plan['effect']['col']]} 변화에 따른 {ds.label[t]}"
+        if it == "calc":
+            c = plan["calc"]
+            if c["kind"] == "arith":
+                try:
+                    return f"{pretty_expr(c['expr'])} = {fmt(evaluate(c['expr'])[0], 10)}"
+                except ValueError:
+                    return f"{pretty_expr(c['expr'])} (계산 불가)"
+            if c["kind"] == "convert":
+                out = c["v"] * CALC["units"][c["from"]][1] / CALC["units"][c["to"]][1]
+                return f"{fmt(c['v'], 6)} {CALC['unit_name'][c['from']]} = {fmt(out, 4)} {CALC['unit_name'][c['to']]}"
+            if c["kind"] == "bmi":
+                h, w = plan["values"][ds.roles["height"]], plan["values"][ds.roles["weight"]]
+                return f"BMI {fixed(w / (h / 100) ** 2, 2)}"
+            return {"relative": "데이터 안에서의 위치", "steps": "계산 과정"}[c["kind"]]
+        if it == "chart":
+            return "그래프: " + ", ".join(KIND_TITLE[k] for k in plan["chart"]["kinds"])
+        if it == "explain":
+            tp = next((x for x in KNOW["topics"] if x["id"] == plan["topic"]), None)
+            return "설명: " + (tp["title"] if tp else "열 설명")
+        return {"compare": "모델 비교", "equation": "모델 식", "importance": "열별 영향", "stats": "통계",
+                "obesity": "비만 판정", "data": "데이터 목록", "clarify": "되물음", "recall": "대화 정리",
+                "need_input": "입력 안내", "need_target": "목표 안내"}.get(it, "인사·안내")
+
+    def do_recall(self, ds, plan):
+        r = plan["recall"]
+        if r["missing"] is not None:
+            head = f"그 번호의 질문은 없어요. 지금까지 질문은 {r['missing']}개입니다."
+        else:
+            head = f"지금까지 한 질문 {len(self.history)}개" + (" 중 예측" if r["only_pred"] else "")
+        lines = [head]
+        for i, h in enumerate(self.history):
+            if r["only_pred"] and h["plan"]["intent"] not in ("predict", "check", "sweep", "effect"):
+                continue
+            lines.append(f"  {i + 1}. {h['q']} → {self.summary(h['plan'])}")
+        lines.append("'2번째 질문 다시', '첫 번째 질문에서 키만 180으로', '아까 그 환자 혈당은?'처럼 앞 질문을 가리켜 이어 물을 수 있어요.")
+        return "\n".join(lines)
+
     # ── 질문 속 계산 ──
     def do_calc(self, ds, plan):
         c = plan["calc"]
@@ -913,7 +968,8 @@ class Brain:
                 "변화량(10cm 크면), 반대 방향(몸무게로 키), 이어지는 질문(그럼 180은?)도 알아듣습니다.\n"
                 "그래프(학습 곡선, 실제값 vs 예측값, 잔차, 회귀곡선, 신경망 구조, 영향)와 "
                 "개념 설명(최소제곱법, 경사하강법, 역전파, Adam, 과적합, R² …)도 물어보세요.\n"
-                "계산도 됩니다: 식에 값을 넣는 계산 과정, BMI, 평균·상위 몇 %, 단위 바꾸기, 사칙연산."
+                "계산도 됩니다: 식에 값을 넣는 계산 과정, BMI, 평균·상위 몇 %, 단위 바꾸기, 사칙연산.\n"
+                "앞서 한 질문을 가리켜도 됩니다: '첫 번째 질문에서 키만 180으로', '아까 그 환자 혈당은?', '내가 뭐 물어봤지?'"
                 + "\n  /load 파일.csv [목표열]   (다른 표 데이터 불러오기)   /  종료")
 
 

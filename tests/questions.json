@@ -2981,5 +2981,152 @@
   "fresh": true,
   "intent": "explain",
   "topic": "ann"
+ },
+ {
+  "q": "175에 90kg로야",
+  "fresh": true,
+  "intent": "check",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "175에 90kg이야",
+  "fresh": true,
+  "intent": "check",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "175에 90키로인데",
+  "fresh": true,
+  "intent": "check",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "175에 90kg 어때?",
+  "fresh": true,
+  "intent": "check",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "90kg에 175면?",
+  "fresh": true,
+  "intent": "check",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175,
+   "몸무게 (kg)": 90
+  }
+ },
+ {
+  "q": "175에 90kg 비만이야?",
+  "fresh": true,
+  "intent": "obesity",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175에 90kg BMI 계산해줘",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175 70 BMI 계산",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175에 90kg이면 상위 몇 %야?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "BMI 30에 50이면 진행도?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "키 175면 몸무게는?",
+  "fresh": true,
+  "intent": "predict"
+ },
+ {
+  "q": "BMI 30이면 진행도는?",
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "175 곱하기 3",
+  "intent": "calc"
+ },
+ {
+  "q": "첫 번째 질문에서 키만 180으로",
+  "intent": "predict",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 180
+  }
+ },
+ {
+  "q": "2번째 질문 다시",
+  "intent": "predict",
+  "dataset": "당뇨병 진행도",
+  "values": {
+   "bmi": 30
+  }
+ },
+ {
+  "q": "아까 그 환자 혈당은?",
+  "intent": "predict",
+  "dataset": "당뇨병 진행도",
+  "target": "s6"
+ },
+ {
+  "q": "첫 번째 질문 그래프로 보여줘",
+  "intent": "chart",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "방금 질문을 신경망으로",
+  "intent": "chart"
+ },
+ {
+  "q": "1번째 질문 계산 과정 보여줘",
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "내가 뭐 물어봤지?",
+  "intent": "recall"
+ },
+ {
+  "q": "지금까지 예측한 거 정리해줘",
+  "intent": "recall"
+ },
+ {
+  "q": "20번째 질문 다시",
+  "intent": "recall"
+ },
+ {
+  "q": "두 번째로 큰 혈당은?",
+  "fresh": true,
+  "intent": "stats"
  }
 ]

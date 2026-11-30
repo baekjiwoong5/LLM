@@ -104,9 +104,9 @@ def main():
     for exp in QUESTIONS:
         if exp.get("fresh"):
             brain.prev = None                             # "fresh": 앞 질문과 잇지 않고 따로 묻기
-        q = resolve(exp["q"], brain.prev) or exp["q"]     # 선택지에 번호로 답하면 그 질문으로
-        plan = understand(q, specs, brain.last.title, brain.prev)
-        text = brain.answer(exp["q"])                     # 직전 데이터·직전 질문도 함께 갱신
+            brain.history = []
+        text = brain.answer(exp["q"])                     # 직전 데이터·직전 질문·대화 기록도 함께 갱신
+        plan = brain.prev
         py.append({"plan": plan, "text": text})
         bad = problems(plan, exp)
         if bad:

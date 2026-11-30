@@ -11,6 +11,6 @@ const questions = JSON.parse(fs.readFileSync(0, "utf8"));
 const run = new Function("questions", src + `
   last = DATA.length ? DATA[0].spec.title : null; prevPlan = null;
   return questions.map(x => { const q = typeof x === "string" ? x : x.q;
-    if (x.fresh) prevPlan = null;
+    if (x.fresh) { prevPlan = null; talk.length = 0; }
     lastPlan = null; const html = respond(q); return {plan: lastPlan, html}; });`);
 process.stdout.write(JSON.stringify(run(questions)));

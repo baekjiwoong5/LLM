@@ -522,6 +522,8 @@ def understand(text, specs, last=None, prev=None):
             _guess_numbers(plan, specs, ctx)
         else:
             done = True
+    if not done and plan["unused"] and plan["values"] and not plan["sweep"] and not plan["effect"]:
+        _fill_unused(plan, specs, ctx)                 # '175에 90kg' → 175는 키
     if not done and not _calc_late(plan, specs, t, ctx, prev) and not _chart(plan, specs, t, ctx, prev):
         _explain(plan, specs, t, ctx)
     if plan["intent"] == "unknown":
@@ -728,6 +730,53 @@ def _guess_numbers(plan, specs, ctx):
     plan["notes"].append(f"숫자 {raws}만으로는 어느 값인지 정할 수 없어 데이터 범위로 짐작")
 
 
+def _fill_unused(plan, specs, ctx):
+    """단위 붙은 값과 함께 온 맨숫자: '175에 90kg' → 90kg은 몸무게, 175는 남은 열 중 범위가 맞는 키.
+    남은 열 중 분포에 가장 잘 맞는 해석이 확실히 앞설 때만 채움"""
+    if plan["intent"] not in ("predict", "check", "obesity", "need_input"):
+        return
+    nums = [v for gr in ctx["free"] for v in gr["values"]]
+    if not nums or len(nums) > NLU["guess_max_numbers"] or any(gr["kind"] == "range" for gr in ctx["free"]):
+        return
+    sp = next(x for x in specs if x["title"] == plan["dataset"])
+    cols = [c for c in sp["columns"] if c not in plan["values"]]
+    cands = []
+
+    def fit(c, v):
+        st = sp["stats"][c]
+        if c in sp["binary"]:
+            return 0.0 if v in sp["binary"][c] else None
+        span = st["max"] - st["min"]
+        if not st["min"] - span / 10 <= v <= st["max"] + span / 10:
+            return None
+        z = (v - st["mean"]) / st["std"]
+        return -z * z / 2
+
+    def walk(i, used, score, picked):
+        if i == len(nums):
+            cands.append((score, [cols.index(c) for c in picked], list(picked)))
+            return
+        for c in cols:
+            if c not in used:
+                f = fit(c, nums[i])
+                if f is not None:
+                    walk(i + 1, used | {c}, score + f, picked + [c])
+    walk(0, set(), 0.0, [])
+    if not cands:
+        return
+    cands.sort(key=lambda x: (-x[0], x[1]))
+    if len(cands) > 1 and cands[0][0] - cands[1][0] < NLU["guess_gap"]:
+        return
+    add = dict(zip(cands[0][2], nums))
+    plan["values"].update(add)
+    plan["unused"] = []
+    plan["notes"].append(f"단위 없는 숫자는 데이터 범위로 짐작: {_given(sp, add)}")
+    v = plan["values"]
+    if plan["intent"] in ("predict", "check", "need_input"):
+        target = sp["target"] if sp["target"] in v and len(v) > 1 else plan["target"]
+        plan.update(target=target, intent="check" if target in v else "predict")
+
+
 def _clarify(plan, specs, ctx):
     """알아듣지 못한 질문: 지금 데이터로 가장 그럴듯한 질문 3개를 짐작해 고르게 한다"""
     sp = next(s for s in specs if s["title"] == plan["dataset"])
@@ -876,7 +925,7 @@ def _core(text, specs, last=None, stay=()):
     plan = {"intent": None, "dataset": spec["title"], "target": None, "values": {}, "sweep": None,
             "effect": None, "columns": [], "models": [], "notes": notes, "unused": [],
             "explicit": explicit, "focus": None, "pick": None, "options": [], "reason": None,
-            "chart": None, "topic": None, "calc": None}
+            "chart": None, "topic": None, "calc": None, "ref": None, "recall": None}
 
     groups = group_numbers(toks, masked)
     assigned, effect = {}, None
@@ -941,7 +990,11 @@ def _core(text, specs, last=None, stay=()):
             c, a = max(before, key=lambda ca: ca[1]["e"])
             gap = masked[a["e"]:g["s"]]
             unit_ok = not g["unit"] or any(cc == c for cc, _ in col_for_unit(spec, g["unit"]))
-            if len(gap) <= 12 and NUM_MASK not in gap and MENTION_MASK not in gap and unit_ok:
+            st = spec["stats"][c]
+            span = st["max"] - st["min"]
+            fits = all(st["min"] - span / 2 <= v <= st["max"] + span / 2 for v in g["values"])
+            pair = re.fullmatch(r"\s*에\s*", gap)             # '175에 90kg', 'BMI 30에 50' → 서로 다른 열
+            if len(gap) <= 12 and NUM_MASK not in gap and MENTION_MASK not in gap and unit_ok and fits and not pair:
                 a["kind"] = "list"
                 a["values"] = a["values"] + g["values"]
                 a["raws"] = a["raws"] + g["raws"]
@@ -1304,6 +1357,9 @@ def _calc_early(plan, specs, t, ctx):
                         unused=[], notes=[x for x in plan["notes"] if x.startswith("'")] + kor)
             return True
     toks = [x for x in find_numbers(t) if not x["ignore"]]
+    if (len(toks) == 2 and any(has_word(t, w) for w in CALC["bmi_words"])
+            and any(w in t for w in CALC["bmi_ask"]) and _bmi_pair(plan, specs, toks)):
+        return True                                    # '175에 90kg BMI 계산' (BMI 열이 있는 데이터로 새지 않게)
     if len(toks) == 1 and (toks[0]["unit"] or ctx["mentions"] == 0):     # '몸무게 70이면 키 몇 센티'는 예측
         tok = toks[0]
         u2 = _convert_target(t, tok["e"])
@@ -1313,6 +1369,37 @@ def _calc_early(plan, specs, t, ctx):
                         values={}, sweep=None, effect=None, unused=[], notes=plan["notes"] if u1 == u2 else [])
             return True
     return False
+
+
+def _bmi_pair(plan, specs, toks):
+    """BMI 계산에 쓸 키·몸무게 두 숫자: 단위로 정하고, 단위가 없으면 큰 쪽(100 이상)이 키"""
+    sp = next((x for x in specs if "height" in x.get("roles", {}) and "weight" in x.get("roles", {})), None)
+    if sp is None or (plan["values"] and plan["dataset"] != sp["title"]):   # 'BMI 30 혈압 110'은 BMI 열의 값
+        return False
+    conv = NLU["unit_convert"]
+    kind = {"cm": "h", "m": "h", "mm": "h", "inch": "h", "ft": "h", "kg": "w", "lb": "w"}
+    got = {}
+    for tk in toks:
+        u = tk["unit"]
+        v = tk["v"] * (conv[u]["factor"] if u in conv else 1)
+        if u in kind:
+            if kind[u] in got:
+                return False
+            got[kind[u]] = v
+    bare = [tk["v"] for tk in toks if tk["unit"] not in kind]
+    if len(bare) == 1:
+        got["w" if "h" in got else "h"] = bare[0]
+    elif len(bare) == 2:
+        hi, lo = max(bare), min(bare)
+        if hi < 100:
+            return False
+        got = {"h": hi, "w": lo}
+    if set(got) != {"h", "w"}:
+        return False
+    r = sp["roles"]
+    plan.update(intent="calc", calc={"kind": "bmi"}, dataset=sp["title"], target=r["weight"],
+                values={r["height"]: got["h"], r["weight"]: got["w"]}, sweep=None, effect=None, unused=[])
+    return True
 
 
 def _calc_late(plan, specs, t, ctx, prev):
@@ -1355,3 +1442,76 @@ def step_text(st):
     if op == "^":
         return f"{fmt(a, 10)}^{fmt(b, 10)} = {fmt(r, 10)}"
     return f"{fmt(a, 10)} {OP_SIGN[op]} {fmt(b, 10)} = {fmt(r, 10)}"
+
+
+# ── 9. 앞서 한 질문과 잇기 ─────────────────────────────
+MEM = NLU["memory"]
+_ORD = sorted(MEM["ordinals"], key=len, reverse=True)
+REF_RE = re.compile(
+    r"(?:(" + "|".join(map(re.escape, _ORD)) + r")|(\d+)\s*번\s?째|(\d+)\s*번(?=\s*(?:질문|답))|("
+    + "|".join(map(re.escape, sorted(MEM["last_words"], key=len, reverse=True))) + r"))\s*("
+    + "|".join(map(re.escape, sorted(MEM["ref_nouns"], key=len, reverse=True))) + r")")
+AGO_RE = re.compile(r"(?:" + "|".join(map(re.escape, sorted(MEM["ago_words"], key=len, reverse=True)))
+                    + r")\s*(?:그\s*|저\s*)?(?:" + "|".join(map(re.escape, sorted(MEM["ago_nouns"], key=len, reverse=True))) + r")")
+AGAIN_RE = re.compile("|".join(map(re.escape, sorted(MEM["again_words"], key=len, reverse=True))))
+
+
+def find_ref(t, history):
+    """'첫 번째 질문', '2번째 답', '방금 질문', '아까 그 환자' → (가리키는 순서(0부터, 없는 번호면 -1), 나머지 글)"""
+    m = REF_RE.search(t)
+    if m:
+        if m.group(1):
+            i = MEM["ordinals"][m.group(1)] - 1
+        elif m.group(2) or m.group(3):
+            i = int(m.group(2) or m.group(3)) - 1
+        else:
+            i = len(history) - 1
+        return (i if 0 <= i < len(history) else -1), t[:m.start()] + " " + t[m.end():]
+    m = AGO_RE.search(t)
+    if m and history:
+        i = next((k for k in range(len(history) - 1, -1, -1) if history[k]["plan"].get("values")), len(history) - 1)
+        return i, t[:m.start()] + " " + t[m.end():]
+    return None
+
+
+def understand_turn(text, specs, last=None, prev=None, history=()):
+    """대화 기록까지 보고 이해: 앞서 한 질문을 번호·'아까'로 가리키거나, 지금까지의 대화를 묻는 질문"""
+    history = list(history)
+    t = normalize(text)[0]
+    if history and any(w in t for w in MEM["recall_words"]):
+        plan = understand(text, specs, last, prev)
+        plan.update(intent="recall", recall={"only_pred": "예측" in t, "missing": None}, values={}, sweep=None,
+                    effect=None, unused=[], chart=None, calc=None, topic=None)
+        return plan
+    ref = find_ref(t, history) if history else None
+    if ref is None:
+        return understand(text, specs, last, prev)
+    i, rest = ref
+    if i < 0:
+        plan = understand(text, specs, last, prev)
+        plan.update(intent="recall", recall={"only_pred": False, "missing": len(history)}, values={}, sweep=None,
+                    effect=None, unused=[], chart=None, calc=None, topic=None)
+        return plan
+    base = history[i]
+    rest = re.sub(r"^\s*(?:에서|에다|에|을|를|은|는|이|가|의|으로|로|이랑|랑|과|와|하고)(?=\s|$)", " ", rest)
+    core = re.sub(r"[\s?!.,~]+", " ", AGAIN_RE.sub(" ", rest))
+    core = re.sub(r"(?:^|\s)(?:" + "|".join(map(re.escape, NLU["particles"])) + r")(?=\s|$)", " ", core).strip()
+    if not core:                                        # '첫 번째 질문 다시' → 그 질문 그대로
+        plan = json.loads(json.dumps(base["plan"]))
+        plan["notes"] = []
+        plan["unused"] = []
+    else:
+        bp = base["plan"]
+        plan = understand("그럼 " + rest.strip(), specs, bp["dataset"], bp)
+        if plan["dataset"] == bp["dataset"] and not plan["values"] and bp.get("values") and \
+                plan["intent"] in ("chart", "calc", "obesity", "importance"):
+            plan["values"] = dict(bp["values"])       # '두 번째 질문 그래프로' → 그 값을 표시
+            if plan["intent"] == "chart":
+                x = plan["chart"]["x"]
+                plan["chart"]["xs"] = [plan["values"][x]] if x in plan["values"] else []
+    plan["ref"] = i + 1
+    bsp = next((x for x in specs if x["title"] == base["plan"]["dataset"]), None)
+    what = _given(bsp, base["plan"]["values"]) if bsp and base["plan"].get("values") else f"'{base['q']}'"
+    plan["notes"] = [x for x in plan["notes"] if not x.startswith("앞 질문에 이어서")]
+    plan["notes"].append(f"{i + 1}번째 질문({what})에 이어서")
+    return plan
