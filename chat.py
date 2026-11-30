@@ -20,9 +20,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from models import fit_all
+from models import cross_validate, fit_all
 from charts import CHART_DIR, KIND_TITLE, chart_data, draw_png, summary
-from nlu import KNOW, NLU, UNIT_OF, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
+from nlu import CALC, KNOW, NLU, UNIT_OF, evaluate, pretty_expr, step_text, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -184,7 +184,7 @@ class Dataset:
                      "match_unit": match_unit, "aliases": aliases, "asks": asks,
                      "stats": self.stats, "fill": self.fill, "roles": self.roles, "binary": self.binary,
                      "home": cfg.get("home"), "source": cfg.get("source"), "desc": self.desc}
-        self._bundles = {}
+        self._bundles, self._cv = {}, {}
         self.bundle(self.target)
 
     @staticmethod
@@ -224,6 +224,13 @@ class Dataset:
                                      "skipped": skipped, "sizes": sizes, "best": best,
                                      "test_y": detail["test_y"], "test_pred": detail["test_pred"]}
         return self._bundles[target]
+
+    def cv(self, target):
+        """target을 맞히는 다섯 모델의 5겹 교차검증 (처음 물을 때 한 번만)"""
+        if target not in self._cv:
+            feats = [c for c in self.columns if c != target]
+            self._cv[target] = cross_validate(self.df[feats].to_numpy(), self.df[target].to_numpy())
+        return self._cv[target]
 
     def complete(self, values, features):
         """빠진 입력 채우기: 입력한 값과 함께 움직이는 정도(공분산)를 반영한 기댓값.
@@ -272,6 +279,31 @@ class Dataset:
     def given(self, col, v):
         """입력값 표시: '키 175cm'"""
         return f"{self.label[col]} {g(v)}{self.unit[col]}"
+
+
+BASELINE = "평균값 예측(기준선)"
+
+
+def cv_summary(cv):
+    """교차검증 결과 → 모델별 평균·표준편차(표본)·1등 횟수, 교차검증 1등 (웹과 같은 계산 순서)"""
+    k, rows = cv["k"], {}
+    for name, fs in cv["folds"].items():
+        ok = [f for f in fs if f is not None]
+        if not ok:
+            continue
+        r = [f["rmse"] for f in ok]
+        mean = sum(r) / len(r)
+        sd = math.sqrt(sum((x - mean) ** 2 for x in r) / (len(r) - 1)) if len(r) > 1 else 0.0
+        rows[name] = {"rmse": mean, "rmse_sd": sd, "r2": sum(f["r2"] for f in ok) / len(ok),
+                      "mae": sum(f["mae"] for f in ok) / len(ok), "n": len(ok), "wins": 0, "fold_rmse": [
+                          None if f is None else f["rmse"] for f in fs]}
+    models = [n for n in rows if n != BASELINE and rows[n]["n"] == k]
+    for i in range(k):
+        if models:
+            w = min(models, key=lambda n: (cv["folds"][n][i]["rmse"], models.index(n)))
+            rows[w]["wins"] += 1
+    best = min(models, key=lambda n: (rows[n]["rmse"], models.index(n))) if models else None
+    return {"k": k, "rows": rows, "best": best}
 
 
 # ── 대화 ──────────────────────────────────────────────
@@ -358,8 +390,22 @@ class Brain:
         if np.isfinite(preds[rep]):
             lines.append(f"→ 약 {ds.val(t, preds[rep])} ({rep} 기준, 테스트 오차 RMSE "
                          f"{ds.val(t, b['metrics'][rep]['rmse'])})")
+            r = self.interval(ds, t, rep, preds[rep])
+            if r:
+                lines.append(f"  90% 예측 범위: {self.range_text(ds, t, r)} "
+                             f"(교차검증에서 {josa(rep, '이가')} 처음 보는 데이터를 틀린 정도로 계산)")
         lines += self._binary_line(ds, t, preds[rep])
         return "\n".join(lines + self._footer(ds, t, values, plan))
+
+    def interval(self, ds, t, name, pred):
+        """90% 예측 범위 (교차검증 잔차의 5%·95% 분위수를 더함). 없으면 None"""
+        iv = ds.cv(t)["interval"].get(name)
+        if iv is None or not np.isfinite(pred):
+            return None
+        return pred + iv[0], pred + iv[1]
+
+    def range_text(self, ds, t, r):
+        return f"{fixed(r[0], ds.digits(t))}~{ds.val(t, r[1])}"
 
     def do_check(self, ds, plan):
         t = plan["target"]
@@ -378,6 +424,10 @@ class Brain:
                  f"  예측 {ds.label[t]}: 약 {ds.val(t, best)} ({rep})",
                  f"  입력한 값은 예측보다 {ds.val(t, abs(diff))} {'많습니다' if diff > 0 else '적습니다'}. "
                  f"이 모델의 테스트 오차(RMSE)가 {ds.val(t, rm)}이라 {how}."]
+        r = self.interval(ds, t, rep, best)
+        if r:
+            lines.append(f"  90% 예측 범위 {self.range_text(ds, t, r)} "
+                         f"{'안에 있습니다' if r[0] <= actual <= r[1] else '밖에 있습니다'}.")
         lines += self._rows(ds, t, preds, b, plan)
         return "\n".join(lines + self._footer(ds, t, values, plan))
 
@@ -554,9 +604,28 @@ class Brain:
             lines.append(f"  {name:<14}{fixed(m['mae'], 2):>9}{fixed(m['rmse'], 2):>9}{fixed(m['r2'], 3):>8}{mark}")
         for name, why in b["skipped"].items():
             lines.append(f"  {name}: 건너뜀 ({why})")
-        lines.append(f"예측에는 검증 오차가 가장 작은 '{b['best']}'을(를) 대표값으로 씁니다. "
-                     "테스트 데이터가 적어 모델 간 작은 차이는 분할에 따라 뒤바뀔 수 있습니다.")
+        lines.append(f"예측에는 검증 오차가 가장 작은 '{b['best']}'을(를) 대표값으로 씁니다.")
+        lines += self.cv_lines(ds, t)
         return "\n".join(lines)
+
+    def cv_lines(self, ds, t):
+        """교차검증 표와 한 번 나눈 테스트와의 비교"""
+        b = ds.bundle(t)
+        s = cv_summary(ds.cv(t))
+        lines = [f"교차검증 ({s['k']}겹): {len(ds.df)}{ds.unit_word}을 {s['k']}묶음으로 나눠 묶음마다 한 번씩 테스트 "
+                 "(모든 데이터가 한 번씩 테스트에 들어감)",
+                 f"  {'모델':<14}{'RMSE 평균±표준편차':>20}{'R² 평균':>9}{'1등':>6}"]
+        for name, r in s["rows"].items():
+            lines.append(f"  {name:<14}{fixed(r['rmse'], 2) + ' ± ' + fixed(r['rmse_sd'], 2):>20}"
+                         f"{fixed(r['r2'], 3):>9}{str(r['wins']) + '/' + str(s['k']):>6}")
+        if s["best"]:
+            r = s["rows"][s["best"]]
+            lines.append(f"→ 교차검증 1등: {s['best']} (RMSE 평균 {ds.val(t, r['rmse'])}, R² 평균 {fixed(r['r2'], 3)})")
+            single = min((n for n in b["metrics"] if n in b["models"]), key=lambda n: b["metrics"][n]["rmse"])
+            if single != s["best"]:
+                lines.append(f"  위의 한 번 나눈 테스트에서는 {josa(single, '이가')} 가장 좋았지만, 테스트 묶음을 {s['k']}번 바꿔 평가하면 "
+                             "순위가 달라집니다. 테스트 데이터가 적을 때 흔히 생기는 일이라 교차검증 쪽이 더 믿을 만합니다.")
+        return lines
 
     def do_equation(self, ds, plan):
         t = plan["target"]
@@ -568,12 +637,141 @@ class Brain:
                 lines.append(f"  {name}: {m.equation(names)}")
         return "\n".join(lines)
 
+    # ── 질문 속 계산 ──
+    def do_calc(self, ds, plan):
+        c = plan["calc"]
+        return getattr(self, "_calc_" + c["kind"])(ds, plan, c)
+
+    def _calc_arith(self, ds, plan, c):
+        lines = [f"계산: {pretty_expr(c['expr'])}"]
+        try:
+            v, steps = evaluate(c["expr"])
+        except ValueError as e:
+            return "\n".join(lines + [f"계산할 수 없어요: {e}"])
+        if len(steps) > 1 or (steps and steps[0][0] == "sqrt"):
+            for st in steps[:8]:
+                lines.append("  " + step_text(st))
+            if len(steps) > 8:
+                lines.append(f"  … (모두 {len(steps)}단계)")
+        lines.append(f"= {fmt(v, 10)}")
+        return "\n".join(lines)
+
+    def _calc_convert(self, ds, plan, c):
+        U, N = CALC["units"], CALC["unit_name"]
+        v, f1, f2 = c["v"], U[c["from"]][1], U[c["to"]][1]
+        base = "cm" if U[c["from"]][0] == "len" else "kg"
+        if c["from"] == c["to"]:                          # '5피트 9인치는 몇 센티' (읽을 때 이미 바꿈)
+            return f"단위 바꾸기: {fmt(v, 6)} {N[c['to']]}\n= {fmt(v, 4)} {N[c['to']]}"
+        lines = [f"단위 바꾸기: {fmt(v, 6)} {N[c['from']]} → {N[c['to']]}"]
+        x = v * f1
+        if f1 != 1:
+            lines.append(f"  1 {N[c['from']]} = {fmt(f1, 8)} {base} → {fmt(v, 6)} × {fmt(f1, 8)} = {fmt(x, 6)} {base}")
+        out = x / f2
+        if f2 != 1:
+            lines.append(f"  1 {N[c['to']]} = {fmt(f2, 8)} {base} → {fmt(x, 6)} ÷ {fmt(f2, 8)} = {fmt(out, 6)} {N[c['to']]}")
+        lines.append(f"= {fmt(out, 4)} {N[c['to']]}")
+        return "\n".join(lines)
+
+    def _calc_bmi(self, ds, plan, c):
+        hc, wc = ds.roles["height"], ds.roles["weight"]
+        h, w = plan["values"][hc], plan["values"][wc]
+        m = h / 100
+        m2 = m * m
+        bmi = w / m2
+        return "\n".join([
+            f"[{ds.title}] BMI 계산 ({ds.given(hc, h)}, {ds.given(wc, w)})",
+            "  BMI = 몸무게(kg) ÷ 키(m)²",
+            f"      = {g(w)} ÷ ({g(h)} ÷ 100)²",
+            f"      = {g(w)} ÷ {fmt(m, 6)}² = {g(w)} ÷ {fmt(m2, 6)}",
+            f"      = {fixed(bmi, 2)} → {bmi_class(bmi)}",
+            f"기준: {NLU['bmi_source']}"])
+
+    def _calc_relative(self, ds, plan, c):
+        lines = []
+        n = len(ds.df)
+        for col in c["columns"]:
+            v = plan["values"][col]
+            st = ds.stats[col]
+            u = ds.unit[col]
+            d = v - st["mean"]
+            le = int((ds.df[col] <= v).sum())
+            ge = int((ds.df[col] >= v).sum())
+            lines.append(f"[{ds.title}] {ds.given(col, v)}: 데이터 {n}{ds.unit_word} 중 어디쯤?")
+            lines.append(f"  평균과의 차이: {g(v)} − {g(st['mean'])} = {'+' if d >= 0 else ''}{g(d)}{u}")
+            if st["mean"] != 0:
+                lines.append(f"  평균 대비: {g(d)} ÷ {g(st['mean'])} × 100 = {'+' if d >= 0 else ''}{fixed(d / st['mean'] * 100, 1)}%")
+            if st["std"] > 0:
+                lines.append(f"  표준점수(z): {g(d)} ÷ 표준편차 {g(st['std'])} = {'+' if d >= 0 else ''}{fixed(d / st['std'], 2)}")
+            lines.append(f"  {g(v)}{u} 이하: {le}{ds.unit_word} → 하위 {fixed(le / n * 100, 1)}% · "
+                         f"{g(v)}{u} 이상: {ge}{ds.unit_word} → 상위 {fixed(ge / n * 100, 1)}%")
+            lines.append(f"  (데이터 범위 {g(st['min'])}~{g(st['max'])}{u}, 중앙값 {g(st['median'])}{u})")
+        return "\n".join(lines)
+
+    def _calc_steps(self, ds, plan, c):
+        t = plan["target"]
+        b = ds.bundle(t)
+        feats = b["features"]
+        full = ds.complete(plan["values"], feats)
+        preds = ds.predict_full(t, full)
+        rep = self.rep(b, plan)
+        names = [m for m in plan["models"] if m in b["models"]]
+        if not names:
+            names = list(b["models"]) if len(feats) == 1 else list(dict.fromkeys(
+                [m for m in ("선형회귀", rep) if m in b["models"]]))
+        given = ", ".join(ds.given(x, plan["values"][x]) for x in plan["values"] if x in ds.columns)
+        lines = [f"[{ds.title}] {given} → {ds.label[t]} 계산 과정"]
+        filled = [x for x in feats if x not in plan["values"]]
+        if filled:
+            lines.append("  입력하지 않은 값은 함께 움직이는 값으로 채움: "
+                         + ", ".join(f"{ds.label[x]} {g(full[x])}" for x in filled))
+        L = {x: ds.label[x] for x in feats}
+        for name in names:
+            m = b["models"][name]
+            xs = [full[x] for x in feats]
+            out = ds.val(t, preds[name])
+            lines.append(f"  ■ {name}")
+            if name == "선형회귀":
+                lines.append(f"    상수 {fmt(m.b0, 4)}")
+                for x, xv, k in zip(feats, xs, m.b):
+                    lines.append(f"    + {L[x]} {g(xv)} × {fmt(k, 4)} = {fmt(k * xv, 4)}")
+            elif name == "비선형(2차 다항)":
+                lines.append(f"    상수 {fmt(m.c0, 4)}")
+                for x, xv, k1, k2 in zip(feats, xs, m.c1, m.c2):
+                    sq = f" + {fmt(k2, 4)} × {g(xv)}²" if k2 != 0 else ""
+                    lines.append(f"    + {L[x]}: {fmt(k1, 4)} × {g(xv)}{sq} = {fmt(k1 * xv + k2 * xv * xv, 4)}")
+            elif name == "비선형(거듭제곱)":
+                lines.append(f"    계수 a = {fmt(m.a, 4)}")
+                for x, xv, k in zip(feats, xs, m.b):
+                    lines.append(f"    × {L[x]} {g(xv)}^{fmt(k, 4)} = {fmt(xv ** k, 4) if xv > 0 else '계산 불가'}")
+            elif name == "비선형(지수)":
+                inner = 0.0
+                for x, xv, k in zip(feats, xs, m.b):
+                    inner += k * xv
+                    lines.append(f"    지수 + {L[x]} {g(xv)} × {fmt(k, 4)} = {fmt(k * xv, 4)}")
+                lines.append(f"    a × e^{fmt(inner, 4)} = {fmt(m.a, 4)} × {fmt(math.exp(inner), 4)}")
+            elif name == "인공신경망":
+                z = [(xv - m.xm[i]) / m.xs[i] for i, xv in enumerate(xs)]
+                lines.append("    1) 표준화 (값 − 평균) ÷ 표준편차: " + ", ".join(f"{L[x]} {fixed(zv, 2)}" for x, zv in zip(feats, z)))
+                a = np.array([z])
+                on = []
+                for i, (W, B) in enumerate(zip(m.W, m.B)):
+                    a = a @ W + B
+                    if i < len(m.W) - 1:
+                        a = np.maximum(0, a)
+                        on.append(int((a > 0).sum()))
+                for i, k in enumerate(on):
+                    lines.append(f"    {i + 2}) 은닉층 {i + 1}: {m.W[i].shape[1]}개 노드 중 {k}개 켜짐 (ReLU)")
+                o = float(a.ravel()[0])
+                lines.append(f"    {len(on) + 2}) 출력 {fixed(o, 3)} → {fixed(o, 3)} × 표준편차 {g(m.ys)} + 평균 {g(m.ym)}")
+            lines.append(f"    = {out}" + ("  ← 검증 오차 최소" if name == b["best"] else ""))
+        return "\n".join(lines)
+
     # ── 그래프 ──
     def do_chart(self, ds, plan):
         ch = plan["chart"]
         t = ch["target"]
         titles = ", ".join(KIND_TITLE[k] for k in ch["kinds"])
-        datas = [(k, chart_data(ds, plan, k, self.importance_rows)) for k in ch["kinds"]]
+        datas = [(k, chart_data(ds, plan, k, self.importance_rows, cv_summary)) for k in ch["kinds"]]
         lines = [f"[{ds.title}] {ds.label[t]} 예측 그래프: {titles}"]
         lines += [summary(ds, plan, k, d) for k, d in datas]
         name = re.sub(r"[^0-9A-Za-z가-힣]+", "_", f"{ds.title}_{ds.label[t]}_{'-'.join(ch['kinds'])}").strip("_")
@@ -616,8 +814,15 @@ class Brain:
             return (f"  지금 회귀챗이 {ds.title} 데이터로 학습한 식 (y = {ds.label[ds.target]}):\n" + "\n".join(rows)) if rows else ""
         if tp.get("live") == "ann" and "인공신경망" in b["models"]:
             m, k = b["models"]["인공신경망"], b["metrics"]["인공신경망"]
-            return (f"  지금 회귀챗의 {ds.title} 인공신경망: {m.equation([])}, "
-                    f"테스트 R² {fixed(k['r2'], 3)}, RMSE {fixed(k['rmse'], 2)}")
+            out = (f"  지금 회귀챗의 {ds.title} 인공신경망: {m.equation([])}, "
+                   f"테스트 R² {fixed(k['r2'], 3)}, RMSE {fixed(k['rmse'], 2)}")
+            rows = cv_summary(ds.cv(ds.target))["rows"]
+            if "인공신경망" in rows and "선형회귀" in rows:
+                out += (f"\n  5겹 교차검증으로는 인공신경망 R² 평균 {fixed(rows['인공신경망']['r2'], 3)}, "
+                        f"선형회귀 {fixed(rows['선형회귀']['r2'], 3)} ('교차검증 결과 보여줘'로 자세히)")
+            return out
+        if tp.get("live") == "cv":
+            return "\n".join("  " + x for x in self.cv_lines(ds, ds.target))
         if tp.get("live") == "split":
             tr, va, te = b["sizes"]
             return f"  지금 {ds.title} 데이터 {len(ds.df)}{ds.unit_word}: 학습 {tr} / 검증 {va} / 테스트 {te}"
@@ -707,7 +912,8 @@ class Brain:
                 + "\n단위(1.75m, 70kg, 150파운드), 한글 숫자(백칠십오), 여러 값(160, 170, 180 / 160~180), "
                 "변화량(10cm 크면), 반대 방향(몸무게로 키), 이어지는 질문(그럼 180은?)도 알아듣습니다.\n"
                 "그래프(학습 곡선, 실제값 vs 예측값, 잔차, 회귀곡선, 신경망 구조, 영향)와 "
-                "개념 설명(최소제곱법, 경사하강법, 역전파, Adam, 과적합, R² …)도 물어보세요."
+                "개념 설명(최소제곱법, 경사하강법, 역전파, Adam, 과적합, R² …)도 물어보세요.\n"
+                "계산도 됩니다: 식에 값을 넣는 계산 과정, BMI, 평균·상위 몇 %, 단위 바꾸기, 사칙연산."
                 + "\n  /load 파일.csv [목표열]   (다른 표 데이터 불러오기)   /  종료")
 
 
@@ -734,6 +940,7 @@ def examples(datasets):
     out += ["어떤 모델이 제일 정확해?", "회귀식 알려줘", "평균이랑 범위 알려줘", "어떤 데이터가 있어?"]
     if any(d.spec.get("home") for d in datasets):        # -1·-2 저장소 자료: 그래프와 설명
         out += ["인공신경망 그래프 보여줘", "선형회귀 그래프 보여줘", "선형회귀가 뭐야?", "역전파 설명해줘"]
+        out += ["키 175일 때 몸무게 계산 과정 보여줘", "몸무게 80이면 평균보다 얼마나 무거워?", "175cm는 몇 인치야?", "70 나누기 1.75의 제곱"]
     return out
 
 

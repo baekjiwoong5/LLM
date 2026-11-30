@@ -2702,5 +2702,284 @@
   "fresh": true,
   "intent": "explain",
   "topic": "metrics"
+ },
+ {
+  "q": "175 빼기 160",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "175에서 160 빼면?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "70 나누기 1.75의 제곱",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "2의 10제곱은?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "루트 2",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "200의 15%는?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "(1+2)*3 계산해줘",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "3x4",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "백칠십오 곱하기 삼",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "175cm는 몇 인치야?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "70kg은 몇 파운드?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "150파운드는 몇 키로야",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "1.75m는 몇 cm야",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "6피트를 cm로 바꾸면?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "키 175 몸무게 70 BMI 계산해줘",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "160cm 55kg BMI 얼마야?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "몸무게 80이면 평균보다 얼마나 무거워?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "키 185면 상위 몇 %야?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "혈당 120이면 평균 대비 어때?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "키 175일 때 몸무게 계산 과정 보여줘",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게",
+  "values": {
+   "키 (cm)": 175
+  }
+ },
+ {
+  "q": "BMI 30 혈압 110이면 진행도 계산 과정",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "선형회귀 식에 키 180 넣으면?",
+  "fresh": true,
+  "intent": "calc",
+  "models": [
+   "선형회귀"
+  ]
+ },
+ {
+  "q": "키 170이면 몸무게?",
+  "fresh": true,
+  "intent": "predict"
+ },
+ {
+  "q": "계산 과정 보여줘",
+  "intent": "calc",
+  "values": {
+   "키 (cm)": 170
+  }
+ },
+ {
+  "q": "신경망은 어떻게 계산했어?",
+  "intent": "calc",
+  "models": [
+   "인공신경망"
+  ]
+ },
+ {
+  "q": "키 160-180",
+  "fresh": true,
+  "intent": "sweep"
+ },
+ {
+  "q": "키에 10을 더하면 몸무게는?",
+  "fresh": true,
+  "intent": "effect"
+ },
+ {
+  "q": "1000 나누기 0",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "5피트 9인치는 몇 센티?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "100을 3으로 나누면",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "키 2m면 몇 피트야",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "나이 60이면 데이터에서 몇 등쯤이야?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "175 곱하기 삼",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "삼 더하기 사",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "다섯 곱하기 여섯은?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "이의 십제곱",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "루트 이",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "팔에서 삼 빼면?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "열 빼기 셋",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "이 더하기 이는?",
+  "fresh": true,
+  "intent": "calc"
+ },
+ {
+  "q": "키가 백육십이면 몇 킬로 나갈까",
+  "fresh": true,
+  "intent": "predict"
+ },
+ {
+  "q": "이 사람 키 175면 몸무게?",
+  "fresh": true,
+  "intent": "predict"
+ },
+ {
+  "q": "교차검증 결과 보여줘",
+  "fresh": true,
+  "intent": "compare"
+ },
+ {
+  "q": "키 몸무게 교차검증 결과",
+  "fresh": true,
+  "intent": "compare",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "5겹 교차검증으로 어떤 모델이 제일 정확해?",
+  "fresh": true,
+  "intent": "compare"
+ },
+ {
+  "q": "교차검증이 뭐야?",
+  "fresh": true,
+  "intent": "explain",
+  "topic": "cross_validation"
+ },
+ {
+  "q": "k-fold 설명해줘",
+  "fresh": true,
+  "intent": "explain",
+  "topic": "cross_validation"
+ },
+ {
+  "q": "교차검증 그래프 보여줘",
+  "fresh": true,
+  "intent": "chart",
+  "kinds": [
+   "cv"
+  ]
+ },
+ {
+  "q": "키 몸무게 교차검증 그래프",
+  "fresh": true,
+  "intent": "chart",
+  "kinds": [
+   "cv"
+  ],
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "인공신경망이 뭐야?",
+  "fresh": true,
+  "intent": "explain",
+  "topic": "ann"
  }
 ]

@@ -515,14 +515,14 @@ def understand(text, specs, last=None, prev=None):
         _carry(plan, prev, spec, ctx)
     _concepts(plan, spec, ctx)
     t = normalize(text)[0]
-    done = False
-    if plan["unused"] and not plan["values"] and not plan["sweep"] and not plan["effect"]:
+    done = _calc_early(plan, specs, t, ctx)
+    if not done and plan["unused"] and not plan["values"] and not plan["sweep"] and not plan["effect"]:
         # "왜 13 에폭에서 멈췄어?"처럼 설명을 묻는 질문의 숫자는 짐작하지 않음
         if any(has_word(t, w) for w in KNOW["chart_words"]) or not _explain(plan, specs, t, ctx, strict=True):
             _guess_numbers(plan, specs, ctx)
         else:
             done = True
-    if not done and not _chart(plan, specs, t, ctx, prev):
+    if not done and not _calc_late(plan, specs, t, ctx, prev) and not _chart(plan, specs, t, ctx, prev):
         _explain(plan, specs, t, ctx)
     if plan["intent"] == "unknown":
         _clarify(plan, specs, ctx)
@@ -554,7 +554,7 @@ def _chart(plan, specs, t, ctx, prev):
     asked_chart = any(has_word(t, w) for w in KNOW["chart_words"]) or (
         bool(kinds) and plan["models"] != [] and any(has_word(t, w) for w in KNOW["show_words"]))  # "신경망 구조 보여줘"
     again = (prev and prev.get("intent") == "chart" and plan["intent"] in ("unknown", "compare")
-             and not plan["values"] and (plan["models"] or kinds))         # "그럼 잔차는?", "신경망으로는?"
+             and not plan["values"] and (plan["models"] or [k for k in kinds if k != "cv"]))   # "그럼 잔차는?", "신경망으로는?"
     if not asked_chart and not again:
         return False
     models = plan["models"]
@@ -876,7 +876,7 @@ def _core(text, specs, last=None, stay=()):
     plan = {"intent": None, "dataset": spec["title"], "target": None, "values": {}, "sweep": None,
             "effect": None, "columns": [], "models": [], "notes": notes, "unused": [],
             "explicit": explicit, "focus": None, "pick": None, "options": [], "reason": None,
-            "chart": None, "topic": None}
+            "chart": None, "topic": None, "calc": None}
 
     groups = group_numbers(toks, masked)
     assigned, effect = {}, None
@@ -1099,3 +1099,259 @@ def _core(text, specs, last=None, stay=()):
         return plan
     plan["intent"] = "unknown"
     return plan
+
+
+# ── 8. 질문 속 계산 ────────────────────────────────────
+CALC = NLU["calc"]
+_NUM = r"(\d+(?:\.\d+)?)"
+_UNIT_STRIP = re.compile(r"(\d)\s*(?:" + _words_alt(UNIT_OF) + r")(?!제곱|곱)")
+CALC_TOKEN = re.compile(r"sqrt\(|(?<![a-z])\d+(?:\.\d+)?|[-+*/^()]")
+
+
+def _js_rep(rep):
+    return re.sub(r"\$(\d)", r"\\\1", rep)
+
+
+_KOR_RUN = re.compile("(?<![가-힣])(" + "|".join(sorted(CALC["kor_native"], key=len, reverse=True)) + "|["
+                      + "".join(KN["digits"]) + "".join(KN["units"]) + "]+)")
+
+
+def _kor_value(s):
+    """'삼' → 3, '십오' → 15, '다섯' → 5 (계산식 안에서만 쓰는 한 글자 숫자 포함)"""
+    if s in CALC["kor_native"]:
+        return CALC["kor_native"][s]
+    if len(s) == 1 and s in KN["digits"]:
+        return KN["digits"][s]
+    return parse_sino(s)
+
+
+def kor_numbers_in_calc(t):
+    """계산을 말로 한 질문에서만 '삼', '다섯' 같은 한글 숫자를 숫자로: '175 곱하기 삼' → '175 곱하기 3'.
+    다른 질문에서는 '이'(조사), '사'(낱말)와 헷갈리므로 바꾸지 않음"""
+    notes = []
+    if not any(w in t for w in CALC["kor_gate"]):
+        return t, notes
+    out, pos = [], 0
+    for m in _KOR_RUN.finditer(t):
+        if m.start() < pos:
+            continue
+        s = m.group()
+        for end in range(len(s), 0, -1):
+            v = _kor_value(s[:end])
+            rest = t[m.start() + end:]
+            if v is not None and (not rest or not re.match("[가-힣]", rest[0])
+                                  or any(rest.startswith(f) for f in CALC["kor_follow"])):
+                out.append(t[pos:m.start()] + str(v))
+                pos = m.start() + end
+                notes.append(f"'{s[:end]}' → {v}")
+                break
+    return "".join(out) + t[pos:], notes
+
+
+def arith_text(t):
+    """질문을 계산식으로 바꿈: '175에서 160 빼면' → '175 - 160'.
+    돌려주는 값: (식 문자열, 연산을 말로 했는지, 쓰인 연산 기호) 또는 None"""
+    s, kor = kor_numbers_in_calc(t)
+    s = _UNIT_STRIP.sub(r"\1", s)
+    worded = False
+    for pat, rep in CALC["rules"]:
+        s2 = re.sub(pat.replace("#", _NUM), _js_rep(rep), s)
+        worded = worded or s2 != s
+        s = s2
+    for pat, rep in CALC["symbols"]:
+        s = re.sub(pat, _js_rep(rep), s)
+    runs, cur, end = [], [], None
+    for m in CALC_TOKEN.finditer(s):
+        if cur and s[end:m.start()].strip():
+            runs.append(cur)
+            cur = []
+        cur.append(m.group())
+        end = m.end()
+    if cur:
+        runs.append(cur)
+    best = None
+    for r in runs:
+        ops = sum(1 for x in r if x in "+-*/^" or x == "sqrt(")
+        if ops and (best is None or ops > best[0]):
+            best = (ops, r)
+    if best is None:
+        return None
+    expr = " ".join(best[1])
+    try:
+        evaluate(expr)
+    except MathError:
+        pass                                   # 0으로 나누기 등은 답에서 알려 줌
+    except ValueError:
+        return None
+    syms = sorted(set(x for x in best[1] if x in "+-*/^" or x == "sqrt("))
+    return expr, worded, syms, kor
+
+
+class MathError(ValueError):
+    """식은 맞지만 계산할 수 없음 (0으로 나누기 등)"""
+
+
+def evaluate(expr):
+    """계산식 → (값, 계산 단계). 단계는 [a, 연산, b, 결과] 또는 ['sqrt', a, 결과] (웹과 같은 순서)"""
+    toks = expr.split()
+    pos = [0]
+    steps = []
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def take():
+        pos[0] += 1
+        return toks[pos[0] - 1]
+
+    def bin_(a, op, b):
+        if op == "+":
+            r = a + b
+        elif op == "-":
+            r = a - b
+        elif op == "*":
+            r = a * b
+        elif op == "/":
+            if b == 0:
+                raise MathError("0으로 나눌 수 없습니다")
+            r = a / b
+        else:
+            try:
+                r = a ** b
+            except (OverflowError, ZeroDivisionError):
+                raise MathError("계산할 수 없는 거듭제곱입니다")
+            if isinstance(r, complex) or not math.isfinite(r):
+                raise MathError("계산할 수 없는 거듭제곱입니다")
+        steps.append([a, op, b, r])
+        return r
+
+    def expr_():
+        v = term()
+        while peek() in ("+", "-"):
+            op = take()
+            v = bin_(v, op, term())
+        return v
+
+    def term():
+        v = power()
+        while peek() in ("*", "/"):
+            op = take()
+            v = bin_(v, op, power())
+        return v
+
+    def power():
+        v = unary()
+        if peek() == "^":
+            take()
+            v = bin_(v, "^", power())
+        return v
+
+    def unary():
+        if peek() == "-":
+            take()
+            return -unary()
+        return atom()
+
+    def atom():
+        x = peek()
+        if x is None:
+            raise ValueError("식이 끝났습니다")
+        if x == "sqrt(" or x == "(":
+            take()
+            v = expr_()
+            if peek() != ")":
+                raise ValueError("괄호가 닫히지 않았습니다")
+            take()
+            if x == "sqrt(":
+                if v < 0:
+                    raise MathError("음수의 제곱근은 계산할 수 없습니다")
+                r = math.sqrt(v)
+                steps.append(["sqrt", v, r])
+                return r
+            return v
+        if re.fullmatch(r"\d+(?:\.\d+)?", x):
+            take()
+            return float(x)
+        raise ValueError("식을 읽을 수 없습니다")
+
+    v = expr_()
+    if pos[0] != len(toks):
+        raise ValueError("식을 끝까지 읽지 못했습니다")
+    return v, steps
+
+
+def _convert_target(t, after):
+    """'몇 인치', '파운드로 바꾸면' → 바꿀 단위"""
+    for pat in CALC["convert_patterns"]:
+        for alias in sorted(UNIT_OF, key=len, reverse=True):
+            u = UNIT_OF[alias]
+            if u not in CALC["units"]:
+                continue
+            m = re.search(pat.replace("U", re.escape(alias)) + r"(?![a-z])", t[after:])
+            if m:
+                return u
+    return None
+
+
+def _calc_early(plan, specs, t, ctx):
+    """숫자 계산('175 빼기 160', '2의 10제곱')과 단위 바꾸기('175cm는 몇 인치')"""
+    calc_word = any(w in t for w in CALC["calc_words"])
+    ar = arith_text(t)
+    if ar and (ctx["mentions"] == 0 or calc_word):
+        expr, worded, syms, kor = ar
+        if worded or calc_word or any(x != "-" for x in syms):
+            plan.update(intent="calc", calc={"kind": "arith", "expr": expr}, values={}, sweep=None, effect=None,
+                        unused=[], notes=[x for x in plan["notes"] if x.startswith("'")] + kor)
+            return True
+    toks = [x for x in find_numbers(t) if not x["ignore"]]
+    if len(toks) == 1 and (toks[0]["unit"] or ctx["mentions"] == 0):     # '몸무게 70이면 키 몇 센티'는 예측
+        tok = toks[0]
+        u2 = _convert_target(t, tok["e"])
+        u1 = tok["unit"] or ({"len": "cm", "mass": "kg"}.get(CALC["units"][u2][0]) if u2 else None)
+        if u2 and u1 in CALC["units"] and CALC["units"][u1][0] == CALC["units"][u2][0]:
+            plan.update(intent="calc", calc={"kind": "convert", "v": tok["v"], "from": u1, "to": u2},
+                        values={}, sweep=None, effect=None, unused=[], notes=plan["notes"] if u1 == u2 else [])
+            return True
+    return False
+
+
+def _calc_late(plan, specs, t, ctx, prev):
+    """값이 정해진 뒤의 계산: BMI 계산, 평균·백분위와 비교, 모델 식에 넣는 계산 과정"""
+    spec = next(sp for sp in specs if sp["title"] == plan["dataset"])
+    v = plan["values"]
+    if any(has_word(t, w) for w in CALC["bmi_words"]) and any(w in t for w in CALC["bmi_ask"]):
+        r = spec.get("roles", {})
+        if "height" in r and "weight" in r and r["height"] in v and r["weight"] in v:
+            plan.update(intent="calc", calc={"kind": "bmi"})
+            return True
+    if v and not plan["sweep"] and any(w in t for w in CALC["relative_words"]):
+        plan.update(intent="calc", calc={"kind": "relative", "columns": list(v)})
+        return True
+    if any(w in t for w in CALC["steps_words"]):
+        if not v and not plan["sweep"] and prev and prev.get("values") and (
+                prev.get("intent") in CARRY or (prev.get("calc") or {}).get("kind") == "steps"):
+            plan.update(dataset=prev["dataset"], target=prev["target"], values=dict(prev["values"]),
+                        models=plan["models"] or list(prev.get("models", [])))
+            plan["notes"].append("앞 질문의 값으로 계산")
+        if plan["values"] and not plan["sweep"]:
+            plan.update(intent="calc", calc={"kind": "steps"})
+            return True
+    return False
+
+
+OP_SIGN = {"+": "+", "-": "−", "*": "×", "/": "÷", "^": "^"}
+
+
+def pretty_expr(expr):
+    """'70 / 1.75 ^ 2' → '70 ÷ 1.75^2'"""
+    s = " ".join({"sqrt(": "√(", "*": "×", "/": "÷", "-": "−"}.get(x, x) for x in expr.split())
+    return s.replace("( ", "(").replace(" )", ")").replace(" ^ ", "^")
+
+
+def step_text(st):
+    if st[0] == "sqrt":
+        return f"√{fmt(st[1], 10)} = {fmt(st[2], 10)}"
+    a, op, b, r = st
+    if op == "^":
+        return f"{fmt(a, 10)}^{fmt(b, 10)} = {fmt(r, 10)}"
+    return f"{fmt(a, 10)} {OP_SIGN[op]} {fmt(b, 10)} = {fmt(r, 10)}"

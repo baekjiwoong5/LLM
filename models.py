@@ -13,6 +13,7 @@
 학습 방법을 그대로 가져와, 입력 열이 몇 개든 동작하도록 일반화했습니다.
 fit_all() 한 번 호출로 모든 모델이 같은 학습 데이터로 학습되고 같은 테스트 데이터로 평가됩니다.
 """
+import math
 import warnings
 
 import numpy as np
@@ -258,16 +259,8 @@ class MLPModel:
 
 
 # ── 전체 학습 ─────────────────────────────────────────
-def fit_all(X, y, seed=SEED, detail=None):
-    """선형·비선형·인공신경망을 한 번에 학습하고 같은 테스트 데이터로 평가한다.
-
-    반환: (models, metrics, skipped, sizes)
-      models   {이름: 학습된 모델}
-      metrics  {이름: {"val_rmse", "mae", "rmse", "r2"}}   (mae/rmse/r2는 테스트 기준)
-      skipped  {이름: 건너뛴 이유}
-      sizes    (학습, 검증, 테스트) 행 수
-    """
-    tr, va, te = split_indices(len(X), seed)
+def _fit_eval(X, y, tr, va, te, seed=SEED, detail=None):
+    """주어진 학습·검증·테스트 행으로 다섯 모델을 학습하고 평가 (fit_all과 교차검증이 함께 씀)"""
     models, metrics, skipped = {}, {}, {}
     if detail is not None:                                # 그래프용: 테스트 데이터의 실제값과 모델별 예측
         detail.update(test_y=[float(v) for v in y[te]], test_pred={})
@@ -294,4 +287,67 @@ def fit_all(X, y, seed=SEED, detail=None):
     metrics["평균값 예측(기준선)"] = {"val_rmse": rmse(y[va], np.full(len(va), y[tr].mean())),
                                 "mae": mae(y[te], base), "rmse": rmse(y[te], base),
                                 "r2": r2_score(y[te], base)}
+    return models, metrics, skipped
+
+
+def fit_all(X, y, seed=SEED, detail=None):
+    """선형·비선형·인공신경망을 한 번에 학습하고 같은 테스트 데이터로 평가한다.
+
+    반환: (models, metrics, skipped, sizes)
+      models   {이름: 학습된 모델}
+      metrics  {이름: {"val_rmse", "mae", "rmse", "r2"}}   (mae/rmse/r2는 테스트 기준)
+      skipped  {이름: 건너뛴 이유}
+      sizes    (학습, 검증, 테스트) 행 수
+    """
+    tr, va, te = split_indices(len(X), seed)
+    models, metrics, skipped = _fit_eval(X, y, tr, va, te, seed, detail)
     return models, metrics, skipped, (len(tr), len(va), len(te))
+
+
+# ── 교차검증 ──────────────────────────────────────────
+K_FOLDS = 5
+
+
+def cv_splits(n, k=K_FOLDS, seed=SEED):
+    """k겹 교차검증의 (학습, 검증, 테스트) 행.
+    행을 한 번 섞어 k묶음으로 나누고, 묶음마다 한 번씩 테스트로 씀 → 모든 행이 정확히 한 번 테스트에 들어감.
+    남은 행 중 앞쪽(전체의 15%)은 검증(신경망 조기 종료), 나머지는 학습"""
+    perm = np.random.RandomState(seed).permutation(n)
+    folds = np.array_split(perm, k)
+    nv = int(round(n * 0.15))
+    for i in range(k):
+        rest = np.concatenate([folds[j] for j in range(k) if j != i])
+        yield rest[nv:], rest[:nv], folds[i]
+
+
+INTERVAL = 0.90
+
+
+def quantile(a, q):
+    """정렬해서 선형 보간 (numpy 기본 방식, 웹과 같은 계산)"""
+    s = sorted(a)
+    pos = (len(s) - 1) * q
+    i = int(math.floor(pos))
+    return s[i] + (s[i + 1] - s[i]) * (pos - i) if i + 1 < len(s) else s[i]
+
+
+def cross_validate(X, y, k=K_FOLDS, seed=SEED):
+    """다섯 모델을 k번 다른 테스트 묶음으로 평가.
+    반환: {"k", "sizes": [(학습, 검증, 테스트)…], "folds": {모델: [{"mae","rmse","r2"} 또는 None]…},
+           "interval": {모델: [아래, 위]}}  ← 처음 보는 데이터에서 생긴 잔차(실제 − 예측)의 5%·95% 분위수.
+    예측값에 더하면 90% 예측 범위가 된다 (모든 묶음에서 학습된 모델만)"""
+    folds, sizes, resid = {}, [], {}
+    for i, (tr, va, te) in enumerate(cv_splits(len(X), k, seed)):
+        detail = {}
+        _, metrics, _ = _fit_eval(X, y, tr, va, te, seed, detail)
+        for name, pt in detail["test_pred"].items():
+            resid.setdefault(name, []).extend(float(a - b) for a, b in zip(y[te], pt))
+        sizes.append((len(tr), len(va), len(te)))
+        for name in ("선형회귀", "비선형(2차 다항)", "비선형(거듭제곱)", "비선형(지수)", "인공신경망", "평균값 예측(기준선)"):
+            m = metrics.get(name)
+            folds.setdefault(name, []).append(
+                None if m is None else {"mae": m["mae"], "rmse": m["rmse"], "r2": m["r2"]})
+    lo = (1 - INTERVAL) / 2
+    interval = {name: [quantile(r, lo), quantile(r, 1 - lo)] for name, r in resid.items()
+                if all(f is not None for f in folds[name])}
+    return {"k": k, "sizes": sizes, "folds": folds, "interval": interval}

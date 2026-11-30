@@ -53,7 +53,7 @@ def export_dataset(ds):
                       "models": [export_model(n, m, names) for n, m in b["models"].items()],
                       "metrics": b["metrics"], "metricOrder": list(b["metrics"]), "best": b["best"],
                       "sizes": list(b["sizes"]), "skipped": b["skipped"],
-                      "testY": b["test_y"], "testPred": b["test_pred"]}
+                      "testY": b["test_y"], "testPred": b["test_pred"], "cv": ds.cv(t)}
     return {"spec": ds.spec, "file": ds.path.name, "n": len(ds.df), "unitWord": ds.unit_word,
             "dropped": ds.dropped, "nMissing": ds.n_missing, "corr": ds.corr, "cov": ds.cov,
             "bmiDist": ds.bmi_dist, "bundles": bundles, "rows": ds.df.to_numpy().tolist()}

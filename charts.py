@@ -25,7 +25,7 @@ CHART_DIR = ROOT / "charts"
 # 모델 색 (웹 화면과 같은 순서·색. 색맹 구분 검사를 통과한 팔레트)
 COLORS = {"선형회귀": "#257de0", "비선형(2차 다항)": "#f47230", "비선형(거듭제곱)": "#00b894",
           "비선형(지수)": "#f2a600", "인공신경망": "#6a4ce2"}
-KIND_TITLE = {"learning": "학습 곡선", "actual": "실제값 vs 예측값", "residual": "잔차 그래프",
+KIND_TITLE = {"cv": "교차검증", "learning": "학습 곡선", "actual": "실제값 vs 예측값", "residual": "잔차 그래프",
               "fit": "회귀곡선", "network": "신경망 구조", "importance": "열별 영향"}
 GRID = 60
 
@@ -54,10 +54,15 @@ def x_column(ds, chart):
     return max(feats, key=lambda c: (abs(ds.corr[c][t]), -feats.index(c)))
 
 
-def chart_data(ds, plan, kind, importance_rows=None):
+def chart_data(ds, plan, kind, importance_rows=None, cv_summary=None):
     ch = plan["chart"]
     t = ch["target"]
     b = ds.bundle(t)
+    if kind == "cv":
+        s = cv_summary(ds.cv(t))
+        return {"k": s["k"], "best": s["best"], "rows": [
+            {"name": n, "folds": r["fold_rmse"], "mean": r["rmse"], "sd": r["rmse_sd"], "wins": r["wins"]}
+            for n, r in s["rows"].items()]}
     if kind == "learning":
         m = b["models"].get("인공신경망")
         if m is None:
@@ -89,8 +94,11 @@ def chart_data(ds, plan, kind, importance_rows=None):
         for v in ch["xs"]:
             p = ds.predict(t, dict(plan["values"], **{x: v}))
             marks.append({"x": v, "preds": {n: p[n] for n in names}})
+        rp = b["best"] if b["best"] in names else names[0]
+        iv = ds.cv(t)["interval"].get(rp)
+        band = None if iv is None else {"lo": [p + iv[0] for p in curves[rp]], "hi": [p + iv[1] for p in curves[rp]]}
         return {"x": x, "px": ds.df[x].tolist(), "py": ds.df[t].tolist(), "grid": grid,
-                "curves": curves, "names": names, "marks": marks, "rep": b["best"] if b["best"] in names else names[0]}
+                "curves": curves, "names": names, "marks": marks, "rep": rp, "band": band}
     if kind == "network":
         m = b["models"].get("인공신경망")
         if m is None:
@@ -124,6 +132,10 @@ def summary(ds, plan, kind, d):
     b = ds.bundle(t)
     if d is None:
         return f"· {KIND_TITLE[kind]}: 이 데이터에는 인공신경망 모델이 없어 그릴 수 없습니다."
+    if kind == "cv":
+        parts = [f"{r['name']} {fixed(r['mean'], 2)}" for r in d["rows"]]
+        return (f"· 교차검증 ({d['k']}겹, 묶음마다 테스트한 RMSE의 평균): " + ", ".join(parts)
+                + (f" → 1등 {d['best']}" if d["best"] else "") + ". 점 하나가 묶음 하나의 결과입니다.")
     if kind == "learning":
         best = d["best"]
         return (f"· 학습 곡선 ({lt} 예측 인공신경망): {d['epochs']} 에폭 학습, {best} 에폭에서 검증 손실이 가장 낮았습니다 "
@@ -149,6 +161,8 @@ def summary(ds, plan, kind, d):
              f"({', '.join(d['names'])}).")
         if len(ds.columns) > 2:
             s += f" 다른 열은 {lx}에 맞춰 데이터에서 함께 움직이는 값으로 채웠습니다."
+        if d["band"]:
+            s += f" 옅은 띠는 {d['rep']}의 90% 예측 범위입니다."
         for mk in d["marks"]:
             p = mk["preds"][d["rep"]]
             s += f"\n  표시한 점: {ds.given(x, mk['x'])} → {d['rep']} {ds.val(t, p)}"
@@ -213,7 +227,19 @@ def draw_png(ds, plan, datas, path):
         return None
     fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 4.4), squeeze=False)
     for ax, (kind, d, s) in zip(axes[0], panels):
-        if kind == "learning":
+        if kind == "cv":
+            rows = d["rows"][::-1]
+            for yi, r in enumerate(rows):
+                c = COLORS.get(r["name"], "#999999")
+                xs = [v for v in r["folds"] if v is not None]
+                ax.scatter(xs, [yi] * len(xs), s=36, color=c, alpha=0.55, edgecolor="white", linewidth=0.8)
+                ax.plot([r["mean"] - r["sd"], r["mean"] + r["sd"]], [yi, yi], color=c, lw=2)
+                ax.scatter([r["mean"]], [yi], s=90, marker="|", color="#191919", linewidth=2)
+            ax.set_yticks(range(len(rows)))
+            ax.set_yticklabels([r["name"] for r in rows], fontsize=9)
+            ax.set_xlabel("테스트 RMSE" + (f" ({ds.unit[t]})" if ds.unit[t] else "") + " · 점 = 묶음 하나, 막대 = 평균 ± 표준편차")
+            _style(ax, f"교차검증 {d['k']}겹 · 1등 {d['best']}")
+        elif kind == "learning":
             ep = list(range(1, len(d["train"]) + 1))
             ax.plot(ep, d["train"], color=COLORS["선형회귀"], lw=2, label="학습 손실")
             ax.plot(ep, d["val"], color=COLORS["비선형(2차 다항)"], lw=2, label="검증 손실")
@@ -242,6 +268,9 @@ def draw_png(ds, plan, datas, path):
         elif kind == "fit":
             x = d["x"]
             lx = ds.label[x] + (f" ({ds.unit[x]})" if ds.unit[x] else "")
+            if d["band"]:
+                ax.fill_between(d["grid"], d["band"]["lo"], d["band"]["hi"], color=COLORS[d["rep"]], alpha=0.12,
+                                linewidth=0, label=f"{d['rep']} 90% 범위")
             ax.scatter(d["px"], d["py"], s=16, color="#b9bec6", edgecolor="none", label="실제 데이터")
             for n in d["names"]:
                 ax.plot(d["grid"], d["curves"][n], color=COLORS[n], lw=2, label=n)

@@ -1,0 +1,15 @@
+{
+  "name": "회귀챗 — 선형·비선형·신경망 회귀 챗봇",
+  "short_name": "회귀챗",
+  "description": "키·몸무게와 당뇨병 데이터로 학습한 다섯 모델이 질문에 답하는 챗봇. 인터넷 없이도 동작합니다.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f3f0",
+  "theme_color": "#2257d6",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
