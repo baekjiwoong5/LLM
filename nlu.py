@@ -795,7 +795,9 @@ def _clarify(plan, specs, ctx):
 
 
 def _given(spec, values):
-    return ", ".join(f"{spec['label'][c]} {fmt(v, 4)}{spec['unit'][c]}" for c, v in values.items())
+    names = spec.get("value_names", {})
+    return ", ".join(f"{spec['label'][c]} {names.get(c, {}).get(fmt(v)) or fmt(v, 4) + spec['unit'][c]}"
+                     for c, v in values.items())
 
 
 def _in_range(spec, col, v):
@@ -844,6 +846,11 @@ def _carry(plan, prev, spec, ctx):
             return
     # (b) 값 없이 열 이름만: "그 환자의 혈당은?", "그럼 비만이야?"
     concept = ctx["obesity"] or ctx["sex_word"]
+    if no_values and ctx["sex_word"] and not ctx["asked"] and prev.get("sweep") and ctx["kw_intent"] is None:
+        plan.update(intent="sweep", sweep=dict(prev["sweep"]), target=prev["target"], values=dict(carry),
+                    focus=prev.get("focus"))                # 'BMI 25~35는?' 다음 '남자는?' → 같은 표를 남자로
+        notes.append("앞 질문의 표를 이어서")
+        return
     if no_values and (ctx["asked"] or concept) and ctx["kw_intent"] is None and carry:
         target = ctx["asked"][-1] if ctx["asked"] else prev["target"]
         vals = {c: v for c, v in carry.items() if c != target or not ctx["asked"]}
@@ -874,6 +881,16 @@ def _carry(plan, prev, spec, ctx):
         notes.append(f"앞 질문을 {plan['pick']} 기준으로 다시 계산")
 
 
+def _sex_value(spec, sc, word):
+    """'여자' → 성별 열에서 이름이 '여자'인 값 (이름이 없으면 None)"""
+    names = spec.get("value_names", {}).get(sc, {})
+    group = "male" if word in NLU["concepts"]["male"] else "female"
+    for k, name in names.items():
+        if name in NLU["concepts"][group]:
+            return float(k)
+    return None
+
+
 def _concepts(plan, spec, ctx):
     roles, notes = spec["roles"], plan["notes"]
     word = ctx["sex_word"]
@@ -881,6 +898,16 @@ def _concepts(plan, spec, ctx):
         sc = roles.get("sex")
         if not sc:
             notes.append(f"이 데이터에는 성별 정보가 없어 '{word}'은(는) 반영하지 못함")
+        elif not (plan["sweep"] and plan["sweep"]["col"] == sc) and \
+                _sex_value(spec, sc, word) is not None:          # 값의 이름이 있으면 그 값으로: 남자 → 2 (앞 질문 값보다 우선)
+            v = _sex_value(spec, sc, word)
+            plan["values"][sc] = v
+            notes.append(f"'{word}' → {spec['label'][sc]} {fmt(v)}")
+            if plan["intent"] == "data" and ctx["kw_intent"] == "data":
+                plan["intent"] = "stats"                     # '남자 몇 명이야?' → 남자만의 통계와 인원
+            elif plan["intent"] in ("need_input", "unknown", "need_target") or \
+                    (plan["intent"] == "stats" and ctx["kw_intent"] is None):    # '여성이면 진행도는?'
+                plan.update(intent="predict", target=plan["target"] if plan["target"] and plan["target"] != sc else spec["target"])
         elif sc not in plan["values"] and not (plan["sweep"] and plan["sweep"]["col"] == sc):
             lo, hi = spec["binary"][sc]
             notes.append(f"{spec['label'][sc]}이 {fmt(lo)}·{fmt(hi)}로만 기록돼 있어 어느 쪽이 '{word}'인지 알 수 없어 둘 다 계산함")

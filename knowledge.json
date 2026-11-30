@@ -593,7 +593,7 @@
    ],
    "body": [
     "scikit-learn의 Diabetes 데이터셋(Efron et al., 2004, Least Angle Regression)입니다. 환자 442명의 건강 지표 10가지로 1년 뒤 질병 진행 정도(25~346)를 예측합니다.",
-    "age 나이(19~79세), sex 성별(1·2로만 기록), bmi 체질량지수, bp 평균 혈압, s1 총콜레스테롤(TC), s2 LDL, s3 HDL, s4 TC/HDL 비율, s5 중성지방 로그값, s6 혈당, progression 1년 뒤 진행 정도.",
+    "age 나이(19~79세), sex 성별(1 여자, 2 남자, 사용자 지정), bmi 체질량지수, bp 평균 혈압, s1 총콜레스테롤(TC), s2 LDL, s3 HDL, s4 TC/HDL 비율, s5 중성지방 로그값, s6 혈당, progression 1년 뒤 진행 정도.",
     "-2 저장소의 data/diabetes.csv에 원래 단위 그대로 저장돼 있습니다."
    ],
    "self_explain": true

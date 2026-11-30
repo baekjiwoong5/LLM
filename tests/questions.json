@@ -1059,28 +1059,15 @@
   "q": "남자는?",
   "intent": "sweep",
   "dataset": "당뇨병 진행도",
-  "target": "progression",
-  "sweep": [
-   "sex",
-   [
-    1,
-    2
-   ]
-  ]
+  "target": "progression"
  },
  {
   "q": "여자 BMI 30이면 진행도?",
-  "intent": "sweep",
+  "intent": "predict",
   "target": "progression",
-  "sweep": [
-   "sex",
-   [
-    1,
-    2
-   ]
-  ],
   "values": {
-   "bmi": 30
+   "bmi": 30,
+   "sex": 1
   }
  },
  {
@@ -1548,18 +1535,12 @@
  },
  {
   "q": "50대 남성 BMI 27",
-  "intent": "sweep",
+  "intent": "predict",
   "target": "progression",
-  "sweep": [
-   "sex",
-   [
-    1,
-    2
-   ]
-  ],
   "values": {
    "age": 55,
-   "bmi": 27
+   "bmi": 27,
+   "sex": 2
   },
   "fresh": true
  },
@@ -3206,5 +3187,93 @@
   "q": "175cm 80kg 비만이야?",
   "fresh": true,
   "intent": "obesity"
+ },
+ {
+  "q": "남자 BMI 30이면 진행도?",
+  "fresh": true,
+  "intent": "predict",
+  "values": {
+   "bmi": 30,
+   "sex": 2
+  }
+ },
+ {
+  "q": "성별별 진행도",
+  "fresh": true,
+  "intent": "sweep"
+ },
+ {
+  "q": "성별이 뭐야?",
+  "fresh": true,
+  "intent": "explain"
+ },
+ {
+  "q": "남성 BMI 30이면 진행도?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "여성 BMI 30이면 진행도?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "50대 여성 BMI 27",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "BMI 30 남성",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "여성이면 진행도는?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "할머니 BMI 30이면?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "아저씨 BMI 30이면?",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "남학생 BMI 25",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "엄마 BMI 28이면 진행도",
+  "fresh": true,
+  "intent": "predict",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "여성 평균 BMI는?",
+  "fresh": true,
+  "intent": "stats"
+ },
+ {
+  "q": "남자 몇 명이야?",
+  "fresh": true,
+  "intent": "stats"
+ },
+ {
+  "q": "남성 혈당 평균",
+  "fresh": true,
+  "intent": "stats"
  }
 ]

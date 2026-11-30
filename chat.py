@@ -142,7 +142,7 @@ class Dataset:
 
         # 열 이름 "키 (cm)" → 이름 "키", 단위 "cm" / 별명·물음 표현·역할은 aliases.json
         self.label, self.unit, aliases, asks, match_unit, self.roles = {}, {}, [], [], {}, {}
-        self.desc = {}
+        self.desc, self.value_names = {}, {}
         colcfg = cfg.get("columns", {})
         for c in self.columns:
             m = re.match(r"^(.*?)\s*\(([^)]*)\)\s*$", c)
@@ -158,6 +158,8 @@ class Dataset:
                 self.roles[entry["role"]] = c
             if entry.get("desc"):
                 self.desc[c] = entry["desc"]
+            if entry.get("values"):                      # 값의 이름: 성별 1 = 남자, 2 = 여자
+                self.value_names[c] = {fmt(float(k)): v for k, v in entry["values"].items()}
             for a in {c, label, *names}:
                 aliases.append((a.lower(), c))
             for a in entry.get("ask", []):
@@ -183,7 +185,8 @@ class Dataset:
                      "target": self.target, "label": self.label, "unit": self.unit,
                      "match_unit": match_unit, "aliases": aliases, "asks": asks,
                      "stats": self.stats, "fill": self.fill, "roles": self.roles, "binary": self.binary,
-                     "home": cfg.get("home"), "source": cfg.get("source"), "desc": self.desc}
+                     "home": cfg.get("home"), "source": cfg.get("source"), "desc": self.desc,
+                     "value_names": self.value_names}
         self._bundles, self._cv = {}, {}
         self.bundle(self.target)
 
@@ -276,9 +279,28 @@ class Dataset:
             s = "+" + s
         return s + (" " + self.unit[col] if self.unit[col] else "")
 
+    def show(self, col, v):
+        """값 표시: '175cm', 이름이 있는 값은 '남자'"""
+        name = self.value_names.get(col, {}).get(fmt(v))
+        return name if name else f"{g(v)}{self.unit[col]}"
+
+    def name_or(self, col, v):
+        """이름이 있는 값은 이름, 없으면 숫자만: '남자', '50.51'"""
+        return self.value_names.get(col, {}).get(fmt(v)) or g(v)
+
     def given(self, col, v):
-        """입력값 표시: '키 175cm'"""
-        return f"{self.label[col]} {g(v)}{self.unit[col]}"
+        """입력값 표시: '키 175cm', '성별 남자'"""
+        return f"{self.label[col]} {self.show(col, v)}"
+
+
+def col_stats(vals):
+    """평균·중앙값·표준편차(표본)·최소·최대 (웹과 같은 계산 순서)"""
+    n = len(vals)
+    s = sorted(vals)
+    mean = sum(vals) / n
+    sd = math.sqrt(sum((x - mean) ** 2 for x in vals) / (n - 1)) if n > 1 else 0.0
+    med = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+    return {"mean": mean, "median": med, "std": sd, "min": s[0], "max": s[-1]}
 
 
 BASELINE = "평균값 예측(기준선)"
@@ -367,7 +389,7 @@ class Brain:
                 full = ds.complete(values, b["features"])
                 lines.append("입력하지 않은 값은 입력한 값에 맞춰 채웠습니다(데이터에서 함께 움직이는 정도를 반영, "
                              "값이 두 종류뿐인 열은 더 많은 쪽): "
-                             + ", ".join(f"{ds.label[c]} {g(full[c])}" for c in missing))
+                             + ", ".join(f"{ds.label[c]} {ds.name_or(c, full[c])}" for c in missing))
         out = [f"{ds.label[c]} {g(v)} (데이터 범위 {g(ds.stats[c]['min'])}~{g(ds.stats[c]['max'])})"
                for c, v in values.items() if not ds.stats[c]["min"] <= v <= ds.stats[c]["max"]]
         if out:
@@ -379,6 +401,10 @@ class Brain:
             return []
         lo, hi = ds.binary[t]
         near = hi if x >= (lo + hi) / 2 else lo
+        names = ds.value_names.get(t)
+        if names:
+            return [f"{ds.label[t]} 값이 {g(lo)}({names.get(fmt(lo), '')})·{g(hi)}({names.get(fmt(hi), '')}) 두 가지뿐이라, "
+                    f"예측 {fixed(x, 3)}은(는) {g(near)}({names.get(fmt(near), '')}) 쪽에 더 가깝습니다."]
         extra = " 어느 쪽이 남자인지는 데이터에 적혀 있지 않습니다." if ds.roles.get("sex") == t else ""
         return [f"{ds.label[t]} 값이 {g(lo)}·{g(hi)} 두 가지뿐이라, 예측 {fixed(x, 3)}은(는) {g(near)} 쪽에 더 가깝습니다.{extra}"]
 
@@ -446,11 +472,11 @@ class Brain:
         for v in sw["values"]:
             preds = ds.predict(t, dict(plan["values"], **{c: v}))
             reps.append(preds[rep])
-            lines.append(f"  {g(v):<10}" + "".join(
+            lines.append(f"  {ds.name_or(c, v) + (f'({g(v)})' if ds.value_names.get(c) else ''):<10}" + "".join(
                 f"{(fixed(preds[n], ds.digits(t)) if np.isfinite(preds[n]) else '–'):>10}" for n in names))
         lines.append("(*: 검증 오차가 가장 작은 대표 모델)")
         if len(reps) >= 2 and np.isfinite(reps[0]) and np.isfinite(reps[-1]):
-            lines.append(f"→ {rep} 기준 {ds.given(c, sw['values'][0])} → {g(sw['values'][-1])}{ds.unit[c]}에서 "
+            lines.append(f"→ {rep} 기준 {ds.given(c, sw['values'][0])} → {ds.show(c, sw['values'][-1])}에서 "
                          f"{ds.label[t]} {ds.val(t, reps[-1] - reps[0], sign=True)}")
         lines += self._footer(ds, t, plan["values"], plan, rows_of=c)
         out = [g(v) for v in sw["values"] if not ds.stats[c]["min"] <= v <= ds.stats[c]["max"]]
@@ -836,7 +862,7 @@ class Brain:
         filled = [x for x in feats if x not in plan["values"]]
         if filled:
             lines.append("  입력하지 않은 값은 함께 움직이는 값으로 채움: "
-                         + ", ".join(f"{ds.label[x]} {g(full[x])}" for x in filled))
+                         + ", ".join(f"{ds.label[x]} {ds.name_or(x, full[x])}" for x in filled))
         L = {x: ds.label[x] for x in feats}
         for name in names:
             m = b["models"][name]
@@ -943,6 +969,20 @@ class Brain:
 
     def do_stats(self, ds, plan):
         cols = list(dict.fromkeys(plan["columns"])) or ds.columns
+        group = {k: v for k, v in plan["values"].items() if k in ds.binary}     # '여성 평균 BMI' → 성별 여자만
+        if group:
+            rows = ds.df
+            for k, v in group.items():
+                rows = rows[rows[k] == v]
+            head = ", ".join(ds.given(k, v) for k, v in group.items())
+            cols = [x for x in cols if x not in group] or cols
+            lines = [f"[{ds.title}] {head}: {len(rows)}{ds.unit_word} (전체 {len(ds.df)}{ds.unit_word} 중)"]
+            for c in cols:
+                s = col_stats(rows[c].tolist())
+                lines.append(f"  {ds.label[c]}: 평균 {g(s['mean'])}, 중앙값 {g(s['median'])}, 표준편차 {g(s['std'])}, "
+                             f"범위 {g(s['min'])}~{g(s['max'])}{' ' + ds.unit[c] if ds.unit[c] else ''}"
+                             f" (전체 평균 {g(ds.stats[c]['mean'])})")
+            return "\n".join(lines)
         lines = [f"[{ds.title}] {len(ds.df)}{ds.unit_word}"]
         for c in cols:
             s = ds.stats[c]
