@@ -350,4 +350,6 @@ def cross_validate(X, y, k=K_FOLDS, seed=SEED):
     lo = (1 - INTERVAL) / 2
     interval = {name: [quantile(r, lo), quantile(r, 1 - lo)] for name, r in resid.items()
                 if all(f is not None for f in folds[name])}
-    return {"k": k, "sizes": sizes, "folds": folds, "interval": interval}
+    resid_q = {name: [float(f"{quantile(r, p / 100):.6g}") for p in range(1, 100)] for name, r in resid.items()
+               if all(f is not None for f in folds[name])}     # 확률 계산용: 잔차의 1%~99% 분위수
+    return {"k": k, "sizes": sizes, "folds": folds, "interval": interval, "resid_q": resid_q}

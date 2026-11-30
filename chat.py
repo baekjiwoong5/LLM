@@ -20,9 +20,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from models import cross_validate, fit_all
+from models import quantile, cross_validate, fit_all
 from charts import CHART_DIR, KIND_TITLE, chart_data, draw_png, summary
-from nlu import understand_turn, CALC, KNOW, NLU, UNIT_OF, evaluate, pretty_expr, step_text, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
+from nlu import RISK, understand_turn, CALC, KNOW, NLU, UNIT_OF, evaluate, pretty_expr, step_text, bmi_class, fixed, fmt, nice2, resolve, round_sig, understand
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -301,6 +301,30 @@ def col_stats(vals):
     sd = math.sqrt(sum((x - mean) ** 2 for x in vals) / (n - 1)) if n > 1 else 0.0
     med = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
     return {"mean": mean, "median": med, "std": sd, "min": s[0], "max": s[-1]}
+
+
+RISK_NOTE = ("※ 이 데이터는 이미 당뇨병이 있는 환자 442명의 1년 뒤 질병 진행 정도입니다. 당뇨병이 없는 사람이 없어 "
+             "'병에 걸릴 확률'은 계산할 수 없고, 대신 진행도가 높게 나올 확률을 보여 줍니다. 의학적 판단에 쓸 수 없습니다.")
+
+
+def pct(p):
+    """확률 표시: 1% 미만·99% 초과는 범위로"""
+    return "1% 미만" if p < 0.01 else "99% 초과" if p > 0.99 else f"{fixed(p * 100, 0)}%"
+
+
+def prob_at_least(pred, thr, rq):
+    """잔차 분위수(1%~99%)로 pred + 잔차 ≥ thr 일 확률 (웹과 같은 선형 보간)"""
+    r0 = thr - pred
+    if r0 <= rq[0]:
+        return 1.0 - 0.005
+    if r0 > rq[-1]:
+        return 0.005
+    i = 0
+    while i + 1 < len(rq) and rq[i + 1] < r0:
+        i += 1
+    span = rq[i + 1] - rq[i]
+    f = (i + 1 + ((r0 - rq[i]) / span if span > 0 else 1.0)) / 100
+    return 1.0 - f
 
 
 BASELINE = "평균값 예측(기준선)"
@@ -824,6 +848,90 @@ class Brain:
         else:
             lines.append("→ 이미 목표 범위입니다.")
         return "\n".join(lines + [src])
+
+    # ── 비만 정도별 영향과 확률 ──
+    def high_threshold(self, ds, t, c):
+        """'진행도가 높다'의 기준: 질문에서 준 값, 없으면 데이터 상위 25% 경계"""
+        if c.get("thr") is not None:
+            return c["thr"], f"{ds.label[t]} {g(c['thr'])}{ds.unit[t]} 이상"
+        q = quantile(ds.df[t].tolist(), RISK["high_quantile"])
+        return q, f"{ds.label[t]} 상위 {g(round((1 - RISK['high_quantile']) * 100))}%({g(q)}{ds.unit[t]} 이상)"
+
+    def p_at_least(self, ds, t, name, pred, thr):
+        """교차검증 잔차 분포로 '처음 보는 사람의 실제값이 thr 이상일 확률' (0~1)"""
+        rq = ds.cv(t)["resid_q"].get(name)
+        if rq is None or not np.isfinite(pred):
+            return None
+        return prob_at_least(pred, thr, rq)
+
+    def _calc_levels(self, ds, plan, c):
+        t, bc = plan["target"], ds.roles["bmi"]
+        thr, thr_name = self.high_threshold(ds, t, c)
+        b = ds.bundle(t)
+        rep = self.rep(b, plan)
+        levels = NLU["bmi_levels"]
+        lines = [f"[{ds.title}] 비만 정도별 {ds.label[t]} (BMI 기준: {NLU['bmi_source']})",
+                 f"  '높음' = {thr_name}",
+                 f"  {'단계':<10}{'BMI':>11}{'인원':>6}{'실제 평균':>9}{'높음 비율':>9}  |{'예측(대표 BMI)':>16}{'높을 확률':>9}"]
+        rows, lo = [], None
+        bmis, ys = ds.df[bc].tolist(), ds.df[t].tolist()
+        for lim, name in levels:
+            sel = [y for x, y in zip(bmis, ys) if (lo is None or x >= lo) and (lim is None or x < lim)]
+            xs = sorted(x for x in bmis if (lo is None or x >= lo) and (lim is None or x < lim))
+            rng = f"{g(lim)} 미만" if lo is None else f"{g(lo)} 이상" if lim is None else f"{g(lo)}~{g(lim)}"
+            if not sel:
+                lines.append(f"  {name:<10}{rng:>11}{'0명':>6}{'–':>9}{'–':>9}  |{'데이터 없음':>16}{'–':>9}")
+                lo = lim
+                continue
+            med = xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
+            p = ds.predict(t, {bc: med})[rep]
+            pr = self.p_at_least(ds, t, rep, p, thr)
+            share = sum(1 for y in sel if y >= thr) / len(sel)
+            rows.append((name, p, pr, len(sel)))
+            lines.append(f"  {name:<10}{rng:>11}{str(len(sel)) + ds.unit_word:>6}{fixed(sum(sel) / len(sel), 1):>9}"
+                         f"{fixed(share * 100, 0) + '%':>9}  |{'BMI ' + g(med) + ' → ' + fixed(p, ds.digits(t)):>16}"
+                         f"{(pct(pr) if pr is not None else '–'):>9}")
+            lo = lim
+        base = next((r for r in rows if r[0] == levels[1][1]), None)
+        if base:
+            for r in rows:
+                if [l[1] for l in levels].index(r[0]) > 1 and r[3] >= 10:          # 정상보다 무거운 단계 (10명 이상)
+                    lines.append(f"→ {r[0]}: {levels[1][1]}보다 예측 {ds.label[t]} {ds.val(t, r[1] - base[1], sign=True)}"
+                                 + (f", 높을 확률 {pct(base[2])} → {pct(r[2])}" if r[2] is not None and base[2] is not None else ""))
+        lines.append(f"  예측은 {rep}로, BMI만 그 단계의 가운데 값(중앙값)으로 두고 다른 값은 BMI에 맞춰 함께 움직이는 값으로 채웠습니다.")
+        lines.append(f"  확률은 교차검증에서 {josa(rep, '이가')} 처음 보는 환자를 틀린 정도의 분포로 계산했습니다.")
+        lines.append(RISK_NOTE)
+        return "\n".join(lines)
+
+    def _calc_prob(self, ds, plan, c):
+        t = plan["target"]
+        thr, thr_name = self.high_threshold(ds, t, c)
+        b = ds.bundle(t)
+        rep = self.rep(b, plan)
+        values = plan["values"]
+        p = ds.predict(t, values)[rep]
+        pr = self.p_at_least(ds, t, rep, p, thr)
+        given = ", ".join(ds.given(k, v) for k, v in values.items())
+        lines = [f"[{ds.title}] {given} → {thr_name}일 확률",
+                 f"  예측 {ds.label[t]} 약 {ds.val(t, p)} ({rep})"]
+        if pr is None:
+            lines.append("  이 모델은 교차검증 결과가 없어 확률을 계산할 수 없습니다.")
+        else:
+            lines.append(f"→ 약 {pct(pr)}" + (f" (100{ds.unit_word} 중 {fixed(pr * 100, 0)}{ds.unit_word}꼴)" if 0.01 <= pr <= 0.99 else ""))
+            lines.append(f"  교차검증에서 {josa(rep, '이가')} 처음 보는 데이터를 틀린 정도의 분포를 예측값에 더해 "
+                         f"{g(thr)}{ds.unit[t]} 이상이 나오는 비율을 셌습니다.")
+        num = [k for k in values if k not in ds.binary]
+        if len(num) == 1:                                   # 데이터에서 비슷한 사람
+            k = num[0]
+            w = nice2(ds.stats[k]["std"] / 4)
+            near = [y for x, y in zip(ds.df[k].tolist(), ds.df[t].tolist()) if abs(x - values[k]) <= w]
+            if near:
+                hit = sum(1 for y in near if y >= thr)
+                lines.append(f"  데이터에서 {ds.label[k]} {g(values[k] - w)}~{g(values[k] + w)}{ds.unit[k]}인 {len(near)}{ds.unit_word} 중 "
+                             f"{g(thr)}{ds.unit[t]} 이상: {hit}{ds.unit_word} ({fixed(hit / len(near) * 100, 0)}%)")
+        if ds.roles.get("bmi"):
+            lines.append(RISK_NOTE)
+        return "\n".join(lines)
 
     def _calc_relative(self, ds, plan, c):
         lines = []

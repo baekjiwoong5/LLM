@@ -3275,5 +3275,72 @@
   "q": "남성 혈당 평균",
   "fresh": true,
   "intent": "stats"
+ },
+ {
+  "q": "비만의 정도에 따라 질병 진행도에 얼마나 영향을 줘?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "비만 단계별 진행도",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "비만이면 질병에 걸릴 확률은?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "비만도에 따른 당뇨 위험",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "비만일수록 진행도가 높아?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "BMI 32면 진행도 200 넘을 확률은?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도",
+  "values": {
+   "bmi": 32
+  }
+ },
+ {
+  "q": "BMI 32면 진행도가 높을 확률",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "BMI 30 혈압 110이면 위험도는?",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "당뇨병 진행도"
+ },
+ {
+  "q": "키 175면 몸무게 80 넘을 확률",
+  "fresh": true,
+  "intent": "calc",
+  "dataset": "키·몸무게"
+ },
+ {
+  "q": "175에 90kg 위험해?",
+  "fresh": true,
+  "intent": "check"
+ },
+ {
+  "q": "BMI에 따른 진행도",
+  "fresh": true,
+  "intent": "sweep"
  }
 ]

@@ -1452,9 +1452,44 @@ def _goal(plan, specs, t, ctx, prev=None):
     return True
 
 
+RISK = NLU["risk"]
+
+
+def _risk(plan, specs, t, ctx):
+    """'비만 정도에 따라 진행도에 얼마나 영향?', 'BMI 32면 진행도 200 넘을 확률은?' → 단계별 표 / 확률"""
+    prob = any(w in t for w in RISK["prob_words"]) or (
+        any(w in t for w in RISK["danger_words"]) and any(w in t for w in RISK["disease_words"]))
+    bmi_word = ctx["obesity"] or any(has_word(t, w) for w in CALC["bmi_words"])
+    level = any(w in t for w in RISK["level_words"]) or (
+        ctx["obesity"] and any(w in t for w in RISK["level_words_obesity"]))   # 'BMI에 따라'는 BMI별 표로 그대로
+    if not prob and not (bmi_word and level):
+        return False
+    spec = next(sp for sp in specs if sp["title"] == plan["dataset"])
+    bmi_spec = spec if "bmi" in spec.get("roles", {}) else next(
+        (x for x in specs if "bmi" in x.get("roles", {})), None)
+    bc = bmi_spec["roles"]["bmi"] if bmi_spec else None
+    if bmi_word and bmi_spec and (not plan["sweep"] or plan["sweep"]["col"] == bc) and bc not in plan["values"] and \
+            (bmi_spec is spec or not plan["values"] or any(w in t for w in RISK["disease_words"])):
+        thr = plan["values"].get(bmi_spec["target"]) if bmi_spec is spec else None
+        plan.update(dataset=bmi_spec["title"], target=bmi_spec["target"], values={}, sweep=None, effect=None,
+                    intent="calc", calc={"kind": "levels", "thr": thr})
+        return True
+    if prob and plan["values"] and not plan["sweep"] and \
+            plan["intent"] in ("predict", "check", "need_target", "need_input", "effect"):
+        target = plan["target"] or spec["target"]
+        thr = plan["values"].get(target)
+        rest = {c: v for c, v in plan["values"].items() if c != target}
+        if not rest:
+            return False
+        plan.update(values=rest, target=target, effect=None,
+                    intent="calc", calc={"kind": "prob", "thr": thr})
+        return True
+    return False
+
+
 def _calc_late(plan, specs, t, ctx, prev):
-    """값이 정해진 뒤의 계산: 목표 체중, BMI 계산, 평균·백분위와 비교, 모델 식에 넣는 계산 과정"""
-    if _goal(plan, specs, t, ctx, prev):
+    """값이 정해진 뒤의 계산: 목표 체중, 비만 정도별 영향·확률, BMI 계산, 평균·백분위와 비교, 모델 식에 넣는 계산 과정"""
+    if _goal(plan, specs, t, ctx, prev) or _risk(plan, specs, t, ctx):
         return True
     spec = next(sp for sp in specs if sp["title"] == plan["dataset"])
     v = plan["values"]
