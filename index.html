@@ -56,6 +56,14 @@ button{font:inherit;color:inherit}
 .side li button{width:100%;text-align:left;border:none;background:transparent;padding:7px 8px;border-radius:8px;cursor:pointer;font-size:.86rem;line-height:1.35;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .side li button:hover{background:var(--panel)}
 .side li button.on{background:var(--panel);box-shadow:inset 2px 0 0 var(--accent)}
+#chats li{position:relative}
+#chats li button.open{padding-right:30px}
+#chats li small{display:block;color:var(--muted);font:.68rem var(--mono);margin-top:1px}
+#chats li button.del{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;padding:0;border-radius:6px;text-align:center;color:var(--muted);opacity:0;font-size:1rem;line-height:24px}
+#chats li:hover button.del,#chats li button.del:focus-visible{opacity:1}
+#chats li button.del:hover{background:var(--line);color:var(--ink)}
+@media (hover:none){#chats li button.del{opacity:.7}}
+.restored{font-size:.78rem;color:var(--muted);text-align:center;margin:4px 0 14px}
 .side .ds{white-space:normal}
 .side .ds small{display:block;font:400 .72rem var(--mono);color:var(--muted)}
 .side .empty{font-size:.8rem;color:var(--muted);padding:4px 8px}
@@ -205,6 +213,8 @@ ul.plain{margin:0;padding:0;list-style:none;display:grid;gap:6px}
     </div>
     <button type="button" class="new" id="newchat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>새 대화</button>
     <nav>
+      <h3>지난 대화</h3>
+      <ol id="chats"><li class="empty">저장된 대화가 없어요</li></ol>
       <h3>이번 대화</h3>
       <ol id="history"><li class="empty">아직 질문이 없어요</li></ol>
       <h3>데이터</h3>
@@ -2082,7 +2092,7 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
       `<button type="button" class="card" data-q="${esc(q)}"><small>${esc(k)}</small><span>${esc(q)}</span></button>`).join("");
   }
   $("cards").addEventListener("click", e => { const b = e.target.closest(".card"); if (b) ask(b.dataset.q); });
-  function renderAll() { renderHistory(); renderDatasets(); renderExamples(); renderLegend(); renderCards(); }
+  function renderAll() { renderChats(); renderHistory(); renderDatasets(); renderExamples(); renderLegend(); renderCards(); }
 
   // ── 첫 화면: 학습된 다섯 모델의 곡선 (키 → 몸무게) ──
   let animId = 0;
@@ -2155,19 +2165,23 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
     const me = row("me", `<div class="bubble">${esc(text)}</div>`);
     history.push({text, el: me});
     renderHistory();
+    remember({q: text});
     const bot = row("bot", AVATAR + `<div class="content"><div class="typing" aria-label="답을 만드는 중"><i></i><i></i><i></i></div></div>`);
     toBottom();
     busy = true;
     setTimeout(() => {
       let html;
       try { html = respond(text); } catch (e) { html = warn("답을 계산하다 오류가 났습니다: " + e.message); }
-      bot.querySelector(".content").innerHTML = `<div class="answer">${html}</div><div class="actions">`
-        + `<button type="button" data-act="copy">복사</button><button type="button" data-act="edit" data-q="${esc(text)}">질문 고쳐 묻기</button></div>`;
+      bot.querySelector(".content").innerHTML = answerHTML(html, text);
       busy = false;
       renderDatasets();
       toBottom();
       if (queue.length) ask(queue.shift());
     }, reduce ? 0 : 320);
+  }
+  function answerHTML(html, text) {
+    return `<div class="answer">${html}</div><div class="actions">`
+      + `<button type="button" data-act="copy">복사</button><button type="button" data-act="edit" data-q="${esc(text)}">질문 고쳐 묻기</button></div>`;
   }
   log.addEventListener("click", async e => {
     const opt = e.target.closest(".opt");
@@ -2200,12 +2214,133 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
     input.focus();
   });
 
+  // ── 대화 기억: 이 브라우저(localStorage)에 질문 목록을 저장하고, 다시 열면 같은 순서로 다시 물어 복원 ──
+  // 답은 저장하지 않습니다. 학습 결과가 고정돼 있어 같은 질문에는 같은 답이 나오고,
+  // 다시 물으면서 "그럼 35면?" 같은 이어지는 질문의 앞 맥락도 그대로 되살아납니다.
+  const KEY = "rc-chats-v1", UPKEY = "rc-upload:", MAX_CHATS = 50, MAX_UPLOAD = 1500000;
+  let store = {chats: [], current: null};
+  try { const v = JSON.parse(localStorage.getItem(KEY) || "null"); if (v && Array.isArray(v.chats)) store = v; } catch (e) {}
+  function saveStore() {
+    try { localStorage.setItem(KEY, JSON.stringify(store)); return true; }
+    catch (e) {                                                    // 저장 공간이 꽉 차면 오래된 대화부터 지움
+      while (store.chats.length > 1) {
+        store.chats.sort((a, b) => a.updated - b.updated);
+        dropChat(store.chats[0].id, false);
+        try { localStorage.setItem(KEY, JSON.stringify(store)); return true; } catch (e2) {}
+      }
+      return false;
+    }
+  }
+  const chatOf = id => store.chats.find(c => c.id === id);
+  function remember(turn) {
+    let c = chatOf(store.current);
+    if (!c) {
+      c = {id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: "", created: Date.now(), updated: Date.now(), turns: []};
+      store.chats.push(c);
+      store.current = c.id;
+      if (store.chats.length > MAX_CHATS) { store.chats.sort((a, b) => a.updated - b.updated); dropChat(store.chats[0].id, false); }
+    }
+    c.turns.push(turn);
+    c.updated = Date.now();
+    if (!c.title) c.title = turn.q || ("📎 " + turn.upload);
+    saveStore();
+    renderChats();
+  }
+  function keepUpload(name, text) {
+    if (text.length > MAX_UPLOAD) return false;
+    try { localStorage.setItem(UPKEY + name, text); return true; } catch (e) { return false; }
+  }
+  function addUpload(name, text) {
+    const d = buildDataset(name, text);
+    const i = DATA.findIndex(x => x.spec.title === d.spec.title);
+    if (i >= 0) DATA.splice(i, 1);
+    DATA.push(d);
+    last = d.spec.title;
+    prevPlan = null;
+    return d;
+  }
+  const uploadHTML = d => `<div class="q">불러와서 학습했습니다. 이제 이 데이터에 대해 물어보세요.</div>`
+    + dataInfo(d) + R.compare(d, {target: d.spec.target, models: []});
+  function dropChat(id, render = true) {
+    const c = chatOf(id);
+    store.chats = store.chats.filter(x => x.id !== id);
+    if (c) for (const t of c.turns) if (t.upload && !store.chats.some(x => x.turns.some(u => u.upload === t.upload)))
+      try { localStorage.removeItem(UPKEY + t.upload); } catch (e) {}  // 다른 대화에서 안 쓰는 파일도 지움
+    if (store.current === id) store.current = null;
+    if (render) {
+      saveStore();
+      if (!store.current) newChat(); else renderChats();
+    }
+  }
+  function restore(id) {
+    resetChat();
+    const c = chatOf(id);
+    if (!c || !c.turns.length) {
+      store.current = null;
+      welcome.hidden = !DATA.length;
+      renderAll();
+      drawPlot();
+      return;
+    }
+    store.current = c.id;
+    welcome.hidden = true;
+    const when = new Date(c.updated);
+    row("restored", `${when.getMonth() + 1}월 ${when.getDate()}일 ${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}에 마지막으로 이어 간 대화예요. 이어서 물어보면 앞 질문을 기억하고 답해요.`);
+    for (const t of c.turns) {
+      if (t.upload) {
+        const me = row("me", `<div class="bubble">📎 ${esc(t.upload)}</div>`);
+        history.push({text: "📎 " + t.upload, el: me});
+        let html;
+        try {
+          const have = DATA.find(x => x.uploaded && x.spec.title === t.title);
+          const text = have ? null : localStorage.getItem(UPKEY + t.upload);
+          if (have) { last = have.spec.title; prevPlan = null; html = uploadHTML(have); }
+          else if (text) html = uploadHTML(addUpload(t.upload, text));
+          else html = warn("이 파일은 저장되지 않아 다시 올려야 이어서 물어볼 수 있어요.");
+        } catch (e) { html = warn("이 파일을 다시 불러오지 못했습니다: " + e.message); }
+        row("bot", AVATAR + `<div class="content">${html}</div>`);
+        continue;
+      }
+      const me = row("me", `<div class="bubble">${esc(t.q)}</div>`);
+      history.push({text: t.q, el: me});
+      let html;
+      try { html = respond(t.q); } catch (e) { html = warn("답을 계산하다 오류가 났습니다: " + e.message); }
+      row("bot", AVATAR + `<div class="content">${answerHTML(html, t.q)}</div>`);
+    }
+    saveStore();
+    renderAll();
+    toBottom();
+  }
+  function renderChats() {
+    const ol = $("chats");
+    const list = store.chats.slice().sort((a, b) => b.updated - a.updated);
+    ol.innerHTML = list.length ? "" : `<li class="empty">저장된 대화가 없어요</li>`;
+    for (const c of list) {
+      const n = c.turns.filter(t => t.q).length, when = new Date(c.updated);
+      const item = li(`${esc(c.title)}<small>${when.getMonth() + 1}/${when.getDate()} · 질문 ${n}개</small>`,
+                      () => { if (!busy && c.id !== store.current) restore(c.id); }, "open" + (c.id === store.current ? " on" : ""));
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "del"; del.textContent = "×";
+      del.setAttribute("aria-label", `'${c.title}' 대화 지우기`);
+      del.title = "이 대화 지우기";
+      del.addEventListener("click", e => { e.stopPropagation(); if (!busy) dropChat(c.id); });
+      item.appendChild(del);
+      ol.appendChild(item);
+    }
+  }
+
   // ── 새 대화 ──
-  function newChat() {
+  function resetChat() {
     log.innerHTML = "";
     history.length = 0;
+    queue.length = 0;
     prevPlan = null; lastPlan = null;
     last = DATA.length ? DATA[0].spec.title : null;
+  }
+  function newChat() {
+    resetChat();
+    store.current = null;                                          // 첫 질문을 할 때 목록에 저장
+    saveStore();
     welcome.hidden = false;
     renderAll();
     drawPlot();
@@ -2230,6 +2365,7 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
     closeSide();
     welcome.hidden = true;
     row("me", `<div class="bubble">📎 ${esc(file.name)}</div>`);
+    history.push({text: "📎 " + file.name, el: log.lastElementChild});
     const bot = row("bot", AVATAR + `<div class="content"><div class="typing"><i></i><i></i><i></i></div></div>`);
     toBottom();
     if (/\.xlsx?$/i.test(file.name)) { bot.querySelector(".content").innerHTML = warn("엑셀 파일은 '다른 이름으로 저장 → CSV'로 바꿔서 올려 주세요."); return; }
@@ -2237,16 +2373,13 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
     const text = await readText(file);
     setTimeout(() => {
       try {
-        const d = buildDataset(file.name, text);
-        const i = DATA.findIndex(x => x.spec.title === d.spec.title);
-        if (i >= 0) DATA.splice(i, 1);
-        DATA.push(d);
-        last = d.spec.title;
-        prevPlan = null;
+        const d = addUpload(file.name, text);
+        const kept = keepUpload(file.name, text);
+        remember({upload: file.name, title: d.spec.title});
         renderAll();
-        bot.querySelector(".content").innerHTML = `<div class="q">불러와서 학습했습니다. 이제 이 데이터에 대해 물어보세요.</div>`
-          + dataInfo(d) + R.compare(d, {target: d.spec.target, models: []});
-        upstat.textContent = `${file.name}: ${d.n}행, 열 ${d.spec.columns.length}개 학습 완료. 새로 고치면 사라져요.`;
+        bot.querySelector(".content").innerHTML = uploadHTML(d);
+        upstat.textContent = `${file.name}: ${d.n}행, 열 ${d.spec.columns.length}개 학습 완료.`
+          + (kept ? " 대화와 함께 이 브라우저에 저장돼요." : " 파일이 커서 저장하지 못해 새로 고치면 다시 올려야 해요.");
       } catch (e) {
         bot.querySelector(".content").innerHTML = warn(`불러오지 못했습니다: ${e.message}`);
         upstat.textContent = "불러오지 못했습니다.";
@@ -2255,13 +2388,12 @@ if (typeof document !== "undefined" && document.querySelector) (function () {
     }, 40);
   });
 
-  // ── 시작 ──
+  // ── 시작: 마지막으로 보던 대화를 다시 엶 ──
+  restore(store.current);
   if (!DATA.length) {
     welcome.hidden = true;
     row("bot", AVATAR + `<div class="content">${warn("학습 결과가 들어 있지 않습니다. 저장소에서 python export_web.py 를 실행해 주세요.")}</div>`);
   }
-  renderAll();
-  drawPlot();
   autosize();
 })();
 </script>
